@@ -290,15 +290,23 @@ Code: `serverless/public/functions/tradeProcessV2/tradeProcess.ts:89-121`.
 
 **Statuses**
 
-The status is the result of processing: it tells compliance whether the trade is fine or needs attention. The engine uses the keys below; each client gives them its own names in `trade_status_config`.
+The status is the result of processing: it tells compliance whether the trade is fine or needs attention. The engine uses the keys below; each client gives them its own names in `trade_status_config` (defaults: `seed/central/configs/clients.ts`).
+
+The names come from the main job: match each broker trade to a preclear. *Matched* = a preclear was found; *Pending Match* = none yet, a person must resolve it. A trade that is not on any list but has no preclear is also Pending Match: most firms require a preclear for every trade, not only for restricted securities.
 
 | Key | Typical name | Meaning | For compliance |
 |---|---|---|---|
 | `PENDING_MATCH_STATUS` | Pending Match | Start status. The trade needs a preclear and none matched. | Follow up: the employee may have traded without approval. |
-| `MATCH_STATUS` | Matched | An approved preclear fits the trade; the trade is linked to it. | Nothing to do. |
+| `MATCH_STATUS` | Matched | An approved preclear fits the trade; the trade is linked to it. Only possible if the status is still Pending Match at step 9. (A rule can also set it directly, without a preclear; unusual.) | Nothing to do. |
 | `PRECLR_NOT_NEEDED` | Preclear Not Needed | The trade needs no preclear (exempt security, non-trade record, …). | Nothing to do. |
 | `MANAGED_ACCOUNT` | Managed Account | The account is managed by a third party; rules are not applied. | Usually nothing. |
 | any other key | client-defined | Set by a client's restriction or SIC rule (`ACTION`). | As the client defines, e.g. review a possible violation. |
+
+**How compliance sees Pending Match trades** (compliance app, not this service)
+- The trade shows the status *Pending Match*.
+- Action item "Personal Trade is Pending Match": an hourly job (`DisclosureCache.generateActionItemForTrades` → `fn_create_or_clear_action_item_for_txn`) creates one per Pending Match trade, assigned to the employee's compliance role (or the role set in the action item menu), and closes it when the status changes. Off: `unmatchedTradesActionItemsTurnedOff`.
+- Daily email at midnight with the count per role (`DisclosureService.pendingMatchTradeNotification`). Off: `TURN_OFF_PENDING_MATCH_TRADE_NOTIFICATION`.
+- The trade leaves Pending Match when a user changes its status in the app.
 
 **The checks, in order**
 
@@ -317,7 +325,9 @@ The status is the result of processing: it tells compliance whether the trade is
 So a trade whose status is no longer Pending Match after steps 6-8 (e.g. *Preclear Not Needed* or *Restricted*) keeps that status; preclear matching does not change it (except the late holding-period check below).
 
 **Preclear matching (step 9)**
-1. Takes the employee's preclears for the same security that are approved and whose approval window (`APPROVAL_WINDOW_BUS_DAYS`, optionally `TIME_BASED_APPROVAL_WINDOW` / `RULE_TIME`) covers the trade date.
+1. Takes the employee's preclears for the same security that are approved and whose approval window covers the trade date. A created but not yet approved (or rejected) preclear does not count.
+   - **Approval window:** from the approval date to N business days later (`APPROVAL_WINDOW_BUS_DAYS`), both days included, dates only (no time). SMA computes the end date (`fetchPreclearExpirationDate`, `libs/sma/smaService.ts:79`). E.g. N = 2, approved Monday → trades up to Wednesday match.
+   - With `TIME_BASED_APPROVAL_WINDOW`: approved after the cut-off `RULE_TIME` → N + 1 business days, so a late approval does not cost the employee a day.
 2. For each of them, in order:
    - **Holding period, late** (if `HOLDING_PERIOD` is on and not checked early): the trade breaks it → Pending Match, stop. This replaces any status, also one from steps 6-8.
    - If the status is not Pending Match → stop, status unchanged.
@@ -340,7 +350,7 @@ So a trade whose status is no longer Pending Match after steps 6-8 (e.g. *Precle
 | Security on the Watch List only | Rule 1 no; rule 2 hits → Pending Match (same as the start) → preclear matching. | Matched if a preclear fits, else the `MATCHING_RESULTS` status or Pending Match |
 | On no list | No rule hits; status stays Pending Match → preclear matching. | Same as the row above |
 
-The last two rows end the same way: a rule that sets Pending Match does not change the result on its own.
+The last two rows end the same way: a rule that sets Pending Match changes nothing for a trade that is still Pending Match. It matters for an exempt security: without the restriction the trade stays *Preclear Not Needed*; with it, it becomes Pending Match and needs a preclear.
 
 **What is saved** (client DB, `bk_txn_extra`, one row per item)
 - `STATUS`: the status name. Only one row is active; a later change adds a new row and sets the old one inactive.
@@ -364,8 +374,9 @@ INSERT INTO public.bk_txn_extra (...) VALUES (...);
 --   the same transaction_id is already in the client's bk_txn
 --   EXCLUDE_RULE is on and the account is inactive or cannot hold covered securities
 
--- Central DB: always mark the trade done (updateElectraDb in tradeProcessV2/service.ts;
--- Sequelize TradeData.update, shown as SQL)
+-- Central DB: mark the trade done (updateElectraDb in tradeProcessV2/service.ts;
+-- Sequelize TradeData.update, shown as SQL). Skipped in read-only runs and for a
+-- preclear flip (a trade the app creates from a preclear, Lambda preclearFlip: no trade_data row).
 UPDATE brokerdb.trade_data
    SET processed      = 'YES',
        processed_date = now(),
@@ -378,6 +389,7 @@ UPDATE brokerdb.trade_data
 
 - `processed = 'YES'` with `loaded = true`: the trade was delivered.
 - `processed = 'YES'` with `loaded = false`: the trade was finished on purpose without delivery.
+- The compliance status (6.2) is **not** saved in the central DB, only in the client DB (`bk_txn_extra` `STATUS`). `trade_data.status` is the preprocess state (section 3), not this status.
 
 ---
 
