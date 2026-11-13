@@ -16,9 +16,9 @@ cid_changes AS (
     WHERE cid_change.merged_factset_entity_id IN (SELECT cid FROM restricted_cids)
     UNION
     -- the restriction has the new CID (B2), the security still has the old CID (A1)
-    SELECT id_change.to_factset_entity_id, id_change.merged_factset_entity_id, id_change.merge_date
-    FROM sym_merged_entity_id id_change
-    WHERE id_change.to_factset_entity_id IN (SELECT cid FROM restricted_cids))
+    SELECT cid_change.to_factset_entity_id, cid_change.merged_factset_entity_id, cid_change.merge_date
+    FROM sym_merged_entity_id cid_change
+    WHERE cid_change.to_factset_entity_id IN (SELECT cid FROM restricted_cids))
 SELECT security.fsym_id AS security_id, cid_changes.*
 FROM cid_changes
 JOIN all_securities security ON security.entity_id = cid_changes.security_cid

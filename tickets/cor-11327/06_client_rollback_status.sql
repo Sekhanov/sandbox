@@ -16,12 +16,12 @@ WITH target AS ( -- rows added by 05 still active (a later change makes them ina
     JOIN bk_txn_extra new_comment ON new_comment.extra_id = backup.new_comment_extra_id AND new_comment.is_active
     WHERE backup.rolled_back_at IS NULL),
 reactivated AS ( -- old status and comments back
-    UPDATE bk_txn_extra extra SET is_active = true
+    UPDATE bk_txn_extra old_row SET is_active = true
     FROM target
-    WHERE extra.extra_id = target.old_extra_id OR extra.extra_id = ANY (target.old_comment_extra_ids)),
+    WHERE old_row.extra_id = target.old_extra_id OR old_row.extra_id = ANY (target.old_comment_extra_ids)),
 removed AS ( -- rows added by 05
-    DELETE FROM bk_txn_extra extra USING target
-    WHERE extra.extra_id IN (target.new_status_extra_id, target.new_comment_extra_id))
+    DELETE FROM bk_txn_extra added_row USING target
+    WHERE added_row.extra_id IN (target.new_status_extra_id, target.new_comment_extra_id))
 UPDATE public.missed_restriction_status_backup backup
 SET rolled_back_at = now()
 FROM target

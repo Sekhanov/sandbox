@@ -26,14 +26,13 @@ WITH config AS ( -- client_rules.json
 sec_hist AS ( -- security_hist_entity.json
     SELECT *
     FROM jsonb_to_recordset(current_setting('missed_restriction.security_hist_entity')::jsonb)
-             AS security(security_id text, restricted_cid text, security_cid text, merge_date date)),
+             AS security_hist_entity(security_id text, restricted_cid text, security_cid text, merge_date date)),
 rules AS ( -- client rules in engine order
     SELECT client_rule.ord                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
            config.doc -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
            client_rule.rule ? 'ATTRIBUTE_TYPE'                                             AS has_employee_filter
     FROM config, jsonb_array_elements(config.doc -> 'restriction_rules') WITH ORDINALITY client_rule(rule, ord)),
-txn_type AS (SELECT attribute_type, extra_type_id FROM bk_txn_extra_types),
 trades AS ( -- trades of those securities that the engine checked for restrictions before the fix
     SELECT trade.transaction_id, trade.trade_date::date, trade.security_name,
            sec_hist.security_id, sec_hist.security_cid, sec_hist.restricted_cid, sec_hist.merge_date,
@@ -42,25 +41,25 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
            (SELECT min(fired[1]::int)
             FROM regexp_matches(rule_status.attribute_value, 'RESTRICTION_CHECK_(\d+): true', 'g') fired) AS first_fired_rule
     FROM sec_hist
-    JOIN bk_txn_extra trade_security ON trade_security.attribute_value = sec_hist.security_id AND trade_security.is_active IS NOT FALSE
-        AND trade_security.extra_type_id IN (SELECT extra_type_id FROM txn_type WHERE attribute_type = 'SECURITY_ID')
-    JOIN bk_txn_extra rule_status ON rule_status.transaction_id = trade_security.transaction_id AND rule_status.is_active IS NOT FALSE
-        AND rule_status.extra_type_id IN (SELECT extra_type_id FROM txn_type WHERE attribute_type = 'RULE_STATUS')
+    JOIN bk_txn_extra security_id ON security_id.attribute_value = sec_hist.security_id AND security_id.is_active IS NOT FALSE
+        AND security_id.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
+    JOIN bk_txn_extra rule_status ON rule_status.transaction_id = security_id.transaction_id AND rule_status.is_active IS NOT FALSE
+        AND rule_status.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'RULE_STATUS')
         AND rule_status.attribute_value LIKE '%RESTRICTION_CHECK_%'
         AND rule_status.modified_date < current_setting('missed_restriction.fix_date')::date
-    JOIN bk_txn trade ON trade.transaction_id = trade_security.transaction_id),
+    JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id),
 restrictions AS MATERIALIZED ( -- restrictions.json, only those with a missed CID
     SELECT *
     FROM jsonb_to_recordset(current_setting('missed_restriction.restrictions')::jsonb)
              AS restriction(disc_id text, cid text, restriction_deleted boolean)
     WHERE restriction.cid IN (SELECT restricted_cid FROM sec_hist)),
 restriction_fields AS MATERIALIZED ( -- all fields of those restrictions, live and deleted (the engine ignores is_active)
-    SELECT attr.attribute_id, attr_type.attribute_type, attr.attribute_value, attr.created_date
+    SELECT field.attribute_id, field_type.attribute_type, field.attribute_value, field.created_date
     FROM (SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM attribute_extra
           UNION ALL
-          SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM migdb.deleted_attribute_extra) attr
-    JOIN attribute_extra_types attr_type USING (attribute_extra_type_id)
-    WHERE attr.attribute_id IN (SELECT disc_id FROM restrictions)),
+          SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM migdb.deleted_attribute_extra) field
+    JOIN attribute_extra_types field_type USING (attribute_extra_type_id)
+    WHERE field.attribute_id IN (SELECT disc_id FROM restrictions)),
 missed AS ( -- restriction the engine did not find, active on the trade date
     SELECT trades.*, restriction.disc_id, restriction.restriction_deleted
     FROM trades
@@ -71,14 +70,14 @@ missed AS ( -- restriction the engine did not find, active on the trade date
               AND ((found.attribute_type = 'CID' AND found.attribute_value = trades.security_cid)
                 OR (found.attribute_type = 'SECURITY_ID' AND found.attribute_value = trades.security_id)))
       AND EXISTS ( -- Active by the end of the trade date ...
-            SELECT 1 FROM restriction_fields active
-            WHERE active.attribute_id = restriction.disc_id AND active.attribute_type = 'STATUS' AND active.attribute_value = 'Active'
-              AND active.created_date < trades.trade_date + 1
+            SELECT 1 FROM restriction_fields active_status
+            WHERE active_status.attribute_id = restriction.disc_id AND active_status.attribute_type = 'STATUS' AND active_status.attribute_value = 'Active'
+              AND active_status.created_date < trades.trade_date + 1
               AND NOT EXISTS ( -- ... and not ended before the trade date
-                    SELECT 1 FROM restriction_fields ended
-                    WHERE ended.attribute_id = restriction.disc_id AND ended.attribute_type = 'STATUS'
-                      AND ended.attribute_value IN ('Cleared', 'Inactive')
-                      AND ended.created_date >= active.created_date AND ended.created_date < trades.trade_date))),
+                    SELECT 1 FROM restriction_fields end_status
+                    WHERE end_status.attribute_id = restriction.disc_id AND end_status.attribute_type = 'STATUS'
+                      AND end_status.attribute_value IN ('Cleared', 'Inactive')
+                      AND end_status.created_date >= active_status.created_date AND end_status.created_date < trades.trade_date))),
 hits AS ( -- rules whose list has the missed restriction and that would have changed the result
     SELECT missed.*, list.restriction_list_name, rules.rule_index, rules.proposed_status, rules.has_employee_filter
     FROM missed
@@ -91,15 +90,15 @@ hits AS ( -- rules whose list has the missed restriction and that would have cha
 first_hit AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM hits ORDER BY transaction_id, rule_index, disc_id),
 state AS ( -- trade state now
-    SELECT first_hit.*, trade_extra.*
+    SELECT first_hit.*, trade_now.*
     FROM first_hit,
          LATERAL (
-             SELECT string_agg(extra.attribute_value, ';') FILTER (WHERE extra_type.attribute_type = 'STATUS' AND extra.is_active IS NOT FALSE)                AS current_status,
-                    count(*) FILTER (WHERE extra_type.attribute_type = 'STATUS')                                                                               AS status_rows,
-                    string_agg(extra.attribute_value, ';') FILTER (WHERE extra_type.attribute_type = 'MATCHING_PRE_CLEAR_ID' AND extra.is_active IS NOT FALSE) AS preclear_id
-             FROM bk_txn_extra extra
-             JOIN txn_type extra_type USING (extra_type_id)
-             WHERE extra.transaction_id = first_hit.transaction_id) trade_extra),
+             SELECT string_agg(trade_field.attribute_value, ';') FILTER (WHERE field_type.attribute_type = 'STATUS' AND trade_field.is_active IS NOT FALSE)                AS current_status,
+                    count(*) FILTER (WHERE field_type.attribute_type = 'STATUS')                                                                               AS status_rows,
+                    string_agg(trade_field.attribute_value, ';') FILTER (WHERE field_type.attribute_type = 'MATCHING_PRE_CLEAR_ID' AND trade_field.is_active IS NOT FALSE) AS preclear_id
+             FROM bk_txn_extra trade_field
+             JOIN bk_txn_extra_types field_type USING (extra_type_id)
+             WHERE trade_field.transaction_id = first_hit.transaction_id) trade_now),
 reviewed AS (
     SELECT state.*,
            NULLIF(concat_ws(',',

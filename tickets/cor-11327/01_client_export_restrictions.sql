@@ -10,18 +10,18 @@
 --   restriction_deleted - true: deleted in the app (copy in migdb)
 WITH cid_type AS (SELECT attribute_extra_type_id FROM attribute_extra_types WHERE attribute_type = 'CID'),
 restriction_type AS (SELECT disc_type_id FROM disclosure_types WHERE disc_type = 'RESTRICTION')
-SELECT rcid.disc_id, rcid.cid,
-       bool_or(rcid.deleted) AS restriction_deleted -- soft-deleted ones are in both parts
-FROM (SELECT attr.attribute_id AS disc_id, attr.attribute_value AS cid, false AS deleted -- live
-      FROM attribute_extra attr
-      JOIN disclosures disclosure ON disclosure.disc_id = attr.attribute_id
-      WHERE attr.attribute_extra_type_id IN (SELECT * FROM cid_type)
-        AND disclosure.disc_type IN (SELECT * FROM restriction_type)
+SELECT restriction_cid.disc_id, restriction_cid.cid,
+       bool_or(restriction_cid.deleted) AS restriction_deleted -- soft-deleted ones are in both parts
+FROM (SELECT cid_attr.attribute_id AS disc_id, cid_attr.attribute_value AS cid, false AS deleted -- live
+      FROM attribute_extra cid_attr
+      JOIN disclosures restriction ON restriction.disc_id = cid_attr.attribute_id
+      WHERE cid_attr.attribute_extra_type_id IN (SELECT * FROM cid_type)
+        AND restriction.disc_type IN (SELECT * FROM restriction_type)
       UNION ALL
-      SELECT attr.attribute_id, attr.attribute_value, true -- deleted
-      FROM migdb.deleted_attribute_extra attr
-      JOIN migdb.deleted_disclosures disclosure ON disclosure.disc_id = attr.attribute_id
-      WHERE attr.attribute_extra_type_id IN (SELECT * FROM cid_type)
-        AND disclosure.disc_type IN (SELECT * FROM restriction_type)) rcid
-GROUP BY rcid.disc_id, rcid.cid
-ORDER BY rcid.cid, rcid.disc_id;
+      SELECT cid_attr.attribute_id, cid_attr.attribute_value, true -- deleted
+      FROM migdb.deleted_attribute_extra cid_attr
+      JOIN migdb.deleted_disclosures restriction ON restriction.disc_id = cid_attr.attribute_id
+      WHERE cid_attr.attribute_extra_type_id IN (SELECT * FROM cid_type)
+        AND restriction.disc_type IN (SELECT * FROM restriction_type)) restriction_cid
+GROUP BY restriction_cid.disc_id, restriction_cid.cid
+ORDER BY restriction_cid.cid, restriction_cid.disc_id;

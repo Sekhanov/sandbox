@@ -15,33 +15,32 @@ WITH fixes AS (
     FROM jsonb_to_recordset(current_setting('missed_restriction.candidates')::jsonb)
              AS candidate(transaction_id text, current_status text, proposed_status text, remediable boolean)
     WHERE candidate.remediable),
-txn_type AS (SELECT attribute_type, extra_type_id FROM bk_txn_extra_types),
 support AS (SELECT user_key FROM userdb.users WHERE email_address = 'support@paragondatalabs.com'),
 target AS ( -- active status still the one 04 found (any change since, incl. this fix, adds a new status row)
     SELECT fixes.transaction_id, fixes.proposed_status AS new_status, support.user_key,
            old_status.extra_id AS old_extra_id, old_status.attribute_value AS old_status,
            ARRAY(SELECT old_comment.extra_id FROM bk_txn_extra old_comment
                  WHERE old_comment.transaction_id = fixes.transaction_id AND old_comment.is_active IS NOT FALSE
-                   AND old_comment.extra_type_id IN (SELECT extra_type_id FROM txn_type WHERE attribute_type = 'COMMENT')) AS old_comment_extra_ids
+                   AND old_comment.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'COMMENT')) AS old_comment_extra_ids
     FROM fixes
     JOIN bk_txn_extra old_status ON old_status.transaction_id = fixes.transaction_id AND old_status.is_active IS NOT FALSE
-        AND old_status.extra_type_id IN (SELECT extra_type_id FROM txn_type WHERE attribute_type = 'STATUS')
+        AND old_status.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'STATUS')
         AND old_status.attribute_value = fixes.current_status
     CROSS JOIN support -- no support user: nothing is changed
     FOR UPDATE OF old_status),
 deactivated AS (
-    UPDATE bk_txn_extra extra SET is_active = false
+    UPDATE bk_txn_extra old_row SET is_active = false
     FROM target
-    WHERE extra.extra_id = target.old_extra_id OR extra.extra_id = ANY (target.old_comment_extra_ids)),
+    WHERE old_row.extra_id = target.old_extra_id OR old_row.extra_id = ANY (target.old_comment_extra_ids)),
 new_status AS (
     INSERT INTO bk_txn_extra (transaction_id, extra_type_id, attribute_value, created_by, modified_by, is_active)
-    SELECT target.transaction_id, (SELECT extra_type_id FROM txn_type WHERE attribute_type = 'STATUS'), target.new_status,
+    SELECT target.transaction_id, (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'STATUS'), target.new_status,
            target.user_key, target.user_key, true
     FROM target
     RETURNING extra_id, transaction_id),
 new_comment AS (
     INSERT INTO bk_txn_extra (transaction_id, extra_type_id, attribute_value, created_by, modified_by, is_active)
-    SELECT target.transaction_id, (SELECT extra_type_id FROM txn_type WHERE attribute_type = 'COMMENT'),
+    SELECT target.transaction_id, (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'COMMENT'),
            'Status re-evaluated: restriction on a merged FactSet entity ID was not applied at processing time',
            target.user_key, target.user_key, true
     FROM target
