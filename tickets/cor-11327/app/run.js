@@ -10,9 +10,9 @@ import { stringify } from 'csv-stringify/sync';
 const SCRIPTS = {
   '00': { db: 'RDS' },
   '01': { db: 'CLIENT_DB', output: 'restrictions.json' },
-  '02': { db: 'RDS', inputs: ['restrictions.json'], output: 'security_hist_entity.json' },
+  '02': { db: 'RDS', inputs: ['restrictions.json'], output: 'security_cid_changes.json' },
   '03': { db: 'DB', required: ['client'], output: 'client_rules.json', single: true },
-  '04': { db: 'CLIENT_DB', required: ['fix-date'], inputs: ['client_rules.json', 'restrictions.json', 'security_hist_entity.json'], output: 'candidates.json' },
+  '04': { db: 'CLIENT_DB', required: ['fix-date'], inputs: ['client_rules.json', 'restrictions.json', 'security_cid_changes.json'], output: 'candidates.json' },
   '05': { db: 'CLIENT_DB', inputs: ['candidates.json'] },
   '06': { db: 'CLIENT_DB' },
 };
@@ -38,19 +38,22 @@ if (missing.length) {
 const sqlDir = path.join(import.meta.dirname, '..');
 const sqlFile = fs.readdirSync(sqlDir).find((f) => f.startsWith(`${name}_`));
 const csv = (r) => stringify(r.rows, { header: true, columns: r.fields.map((f) => f.name), cast: { boolean: String, object: JSON.stringify } });
+// JSON files are in <dir>/missed_restriction/<name>.json; SQL reads each as session setting missed_restriction.<name>.
+const NS = 'missed_restriction';
+const jsonDir = path.join(opt.dir, NS);
+fs.mkdirSync(jsonDir, { recursive: true });
 fs.mkdirSync(path.join(opt.dir, 'steps'), { recursive: true });
 
-// Inputs as session settings missed_restriction.<name>, read in SQL with current_setting(); nothing is created in the DB.
-// Read before connecting, so a missing file fails at once.
+// Read with current_setting(); nothing is created in the DB. Read before connecting, so a missing file fails at once.
 const settings = [['client_id', opt.client], ['fix_date', opt['fix-date']],
-  ...(script.inputs ?? []).map((f) => [path.parse(f).name, fs.readFileSync(path.join(opt.dir, f), 'utf8')])];
+  ...(script.inputs ?? []).map((f) => [path.parse(f).name, fs.readFileSync(path.join(jsonDir, f), 'utf8')])];
 
 const env = (key) => process.env[`${script.db}_${key}`];
 const db = new pg.Client({ host: env('HOST'), port: env('PORT'), database: env('DATABASE') ?? env('NAME'), user: env('USERNAME'), password: env('PASSWORD') });
 await db.connect();
 try {
   for (const [key, value] of settings) {
-    if (value !== undefined) await db.query('SELECT set_config($1, $2, false)', [`missed_restriction.${key}`, value]);
+    if (value !== undefined) await db.query('SELECT set_config($1, $2, false)', [`${NS}.${key}`, value]);
   }
 
   // Run the whole script. --commit turns the final dry-run ROLLBACK into COMMIT.
@@ -68,7 +71,7 @@ try {
   if (script.single && !last?.rows.length) throw new Error(`Script ${name} returned no row`); // e.g. unknown client
   if (script.output && last) {
     const data = script.single ? Object.values(last.rows[0])[0] : last.rows;
-    fs.writeFileSync(path.join(opt.dir, script.output), JSON.stringify(data, null, 2));
+    fs.writeFileSync(path.join(jsonDir, script.output), JSON.stringify(data, null, 2));
   }
 } finally {
   await db.end();
