@@ -60,24 +60,33 @@ A trade is listed when all of these hold:
 4. The engine could not find that restriction: when the trade was processed, the restriction had no CID row equal to `security_cid` and no `SECURITY_ID` row equal to the trade's security. (After a merge the app may add the new CID; then the engine found it.)
 5. The restriction was active on the trade date: an `Active` status row by the end of that day, no `Cleared`/`Inactive` before it.
 6. Its list matches a client rule (`LIST_NAME`, `LIKE`), and that rule would have changed the result:
-   - an `IN` rule at or before the first rule that fired, or
+   - an `IN` rule before the first rule that fired (or no rule fired), or
    - a `NOT_IN` rule (allow-list) that fired because the restriction was missed.
    - Rules skipped for the employee (`AUTH0_FALSE`) are ignored.
+7. Per trade, only the first such rule counts (the engine stops at the first rule with an action). Its `IN` status is `proposed_status`.
 
-Per trade, only the first such rule counts (the engine stops at the first rule with an action). Its `IN` status is `proposed_status`.
+Not listed, because the missed restriction could not change the result:
+- The rule sets Pending Match and no rule fired: Pending Match is the start status, so the trade went through preclear matching anyway.
+- A SIC rule set the status after the restriction check (`SIC_CHECK` in `RULE_STATUS`): its status replaces any restriction status.
 
-`remediable = true` when there is no `review_reason` and `proposed_status` differs from `current_status`:
+`remediable = true`: no `review_reason` and `proposed_status` differs from `current_status`. `05` fixes it.
+`remediable = false` with an empty `review_reason`: the status is already correct. Nothing to do.
 
-| `review_reason` | Why `04` cannot be sure |
-|---|---|
-| `employee_filter` | The rule has `ATTRIBUTE_TYPE` (employee attributes from that time are unknown). |
-| `preclear_linked` | The trade is linked to a preclear or is `Matched`. |
-| `status_changed_by_user` | More than one `STATUS` row: someone changed it after processing. |
-| `pending_match_action` | The rule sets Pending Match; preclear matching would decide the final status. |
-| `sic_rules` | The client has SIC rules, which can overwrite the status. |
-| `not_in_rule` | An allow-list rule fired wrongly; the correct status is unknown. |
-| `deleted_restriction` | The restriction was deleted; its end date is unknown. |
-| `processed_before_merge` | Processed before the CID change: the security may still have had the restricted CID. |
+## Review
+
+For each trade with a `review_reason`, do the check of every reason in it (a trade can have several). Fix the trade only if every check says "fix".
+
+| `review_reason` | What happened | Check | Fix when |
+|---|---|---|---|
+| `employee_filter` | The rule applies only to employees with an attribute (`employee_filter` column, e.g. a department). | Did the employee have that attribute value on `trade_date`? | Yes |
+| `preclear_linked` | The trade is matched to an approved preclear (`preclear_id`) or has the Matched status. | Must the restriction apply despite the approved preclear? | Yes |
+| `status_changed_by_user` | Someone changed the status after processing (`status_rows` > 1). | Was the change made without knowing about the restriction (trade history in the app)? | Yes |
+| `pending_match_action` | The missed rule sets Pending Match, but a later rule fired. With the restriction, the trade would have stopped at Pending Match and gone to preclear matching. | Does an approved preclear match this trade? | No (yes: match the preclear in the app instead) |
+| `not_in_rule` | An allow-list rule (`NOT_IN`) fired because the restriction was missed. The correct status is the result of the next rules. | Which status would the next rules in `client_rules.json` give? | Always; set the status you found |
+| `deleted_restriction` | The restriction was deleted; the database has no deletion date. | Was it deleted after `trade_date` (ask the client's compliance team)? | Yes |
+| `processed_before_merge` | The engine processed the trade before the CID change, so it probably searched by the restricted CID and the bug did not apply. | Did the engine know the new CID already (SMA was updated before `merge_date`)? | Yes |
+
+**To fix a reviewed trade:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` to the status you found, if it differs), then run `05` (dry run, then `--commit`). Do not rerun `04` after editing: it overwrites the file.
 
 ## Known limits
 

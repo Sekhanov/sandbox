@@ -1,6 +1,6 @@
 -- SMA, read-only. Run once per region.
--- FactSet can replace a company's entity ID (old -> new). The scripts handle one change only,
--- so chains (abc -> def -> xyz) must be 0.
+-- FactSet can replace a company's entity ID (old -> new). It links every old ID to the latest one,
+-- so chains (abc -> def -> xyz) must be 0. Safety check.
 -- Result columns:
 --   chained_changes - number of ID changes whose new ID was changed again
 SELECT count(*) AS chained_changes

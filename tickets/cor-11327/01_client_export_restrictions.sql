@@ -23,5 +23,4 @@ FROM (SELECT cid_attr.attribute_id AS disc_id, cid_attr.attribute_value AS cid, 
       JOIN migdb.deleted_disclosures restriction ON restriction.disc_id = cid_attr.attribute_id
       WHERE cid_attr.attribute_extra_type_id IN (SELECT * FROM cid_type)
         AND restriction.disc_type IN (SELECT * FROM restriction_type)) restriction_cid
-GROUP BY restriction_cid.disc_id, restriction_cid.cid
-ORDER BY restriction_cid.cid, restriction_cid.disc_id;
+GROUP BY restriction_cid.disc_id, restriction_cid.cid;

@@ -22,41 +22,40 @@ WITH input AS ( -- inputs set by run.js
            current_setting('missed_restriction.restrictions')::jsonb         AS restrictions,
            current_setting('missed_restriction.security_cid_changes')::jsonb AS security_cid_changes,
            current_setting('missed_restriction.fix_date')::date              AS fix_date),
-config AS ( -- client_rules.json
-    SELECT input.client_rules AS doc,
-           input.client_rules -> 'trade_status_config' ->> 'MATCH_STATUS'         AS match_status,
-           input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_status
+status_name AS ( -- client status names used below
+    SELECT input.client_rules -> 'trade_status_config' ->> 'MATCH_STATUS'         AS matched,
+           input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_match
     FROM input),
-sec_hist AS ( -- security_cid_changes.json
-    SELECT security_cid_change.*
+cid_changes AS ( -- security_cid_changes.json
+    SELECT cid_change.*
     FROM input, jsonb_to_recordset(input.security_cid_changes)
-             AS security_cid_change(security_id text, restricted_cid text, security_cid text, merge_date date)),
+             AS cid_change(security_id text, restricted_cid text, security_cid text, merge_date date)),
 rules AS ( -- client rules in engine order
     SELECT client_rule.ord                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
-           config.doc -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
-           client_rule.rule -> 'ATTRIBUTE_TYPE'                                            AS employee_filter
-    FROM config, jsonb_array_elements(config.doc -> 'restriction_rules') WITH ORDINALITY client_rule(rule, ord)),
+           input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
+           client_rule.rule -> 'ATTRIBUTE_TYPE'                                                    AS employee_filter
+    FROM input, jsonb_array_elements(input.client_rules -> 'restriction_rules') WITH ORDINALITY client_rule(rule, ord)),
 trades AS ( -- trades of those securities that the engine checked for restrictions before the fix
     SELECT trade.transaction_id, trade.trade_date::date, trade.security_name,
-           sec_hist.security_id, sec_hist.security_cid, sec_hist.restricted_cid, sec_hist.merge_date,
+           cid_changes.security_id, cid_changes.security_cid, cid_changes.restricted_cid, cid_changes.merge_date,
            rule_status.attribute_value AS rule_status,
            rule_status.modified_date AS processed_at, -- created_date is the trade date
            substring(rule_status.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule
-    FROM sec_hist
-    JOIN bk_txn_extra security_id ON security_id.attribute_value = sec_hist.security_id AND security_id.is_active IS NOT FALSE
+    FROM cid_changes
+    JOIN bk_txn_extra security_id ON security_id.attribute_value = cid_changes.security_id AND security_id.is_active IS NOT FALSE
         AND security_id.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
     JOIN bk_txn_extra rule_status ON rule_status.transaction_id = security_id.transaction_id AND rule_status.is_active IS NOT FALSE
         AND rule_status.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'RULE_STATUS')
         AND rule_status.attribute_value LIKE '%RESTRICTION_CHECK_%'
         AND rule_status.modified_date < (SELECT fix_date FROM input)
     JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id),
-restrictions AS MATERIALIZED ( -- restrictions.json, only those with a missed CID
+restrictions AS ( -- restrictions.json, only those with a missed CID
     SELECT restriction.*
     FROM input, jsonb_to_recordset(input.restrictions)
              AS restriction(disc_id text, cid text, restriction_deleted boolean)
-    WHERE restriction.cid IN (SELECT restricted_cid FROM sec_hist)),
-restriction_fields AS MATERIALIZED ( -- all fields of those restrictions, live and deleted (the engine ignores is_active)
+    WHERE restriction.cid IN (SELECT restricted_cid FROM cid_changes)),
+restriction_fields AS ( -- all fields of those restrictions, live and deleted (the engine ignores is_active)
     SELECT field.attribute_id, field_type.attribute_type, field.attribute_value, field.created_date
     FROM (SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM attribute_extra
           UNION ALL
@@ -92,18 +91,15 @@ hits AS ( -- rules whose list has the missed restriction and that would have cha
         OR missed.rule_status LIKE '%RESTRICTION_CHECK_' || rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
 first_hit AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM hits ORDER BY transaction_id, rule_index, disc_id),
-sic_override AS ( -- trades whose status a SIC rule set after the restriction check (it wins over any restriction status)
-    SELECT DISTINCT first_hit.transaction_id
-    FROM first_hit, config,
-         regexp_matches(first_hit.rule_status, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n),
-         jsonb_array_elements(config.doc -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n)
-    WHERE sic_rule.n = sic_check.n
-      AND config.doc -> 'trade_status_config' ? (sic_rule.rule -> 'ACTION' ->> CASE sic_check.result[1] WHEN 'true' THEN 'IN' ELSE 'NOT_IN' END)),
 affected AS ( -- without trades whose result the missed restriction could not change
     SELECT first_hit.*
-    FROM first_hit, config
-    WHERE NOT (coalesce(first_hit.proposed_status = config.pending_status, false) AND first_hit.first_fired_rule IS NULL) -- Pending Match is the start status: same result
-      AND first_hit.transaction_id NOT IN (SELECT transaction_id FROM sic_override)),
+    FROM first_hit, input, status_name
+    WHERE (first_hit.first_fired_rule IS NOT NULL OR first_hit.proposed_status IS DISTINCT FROM status_name.pending_match) -- else: Pending Match is the start status, same result
+      AND NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins
+            SELECT 1
+            FROM regexp_matches(first_hit.rule_status, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
+            JOIN jsonb_array_elements(input.client_rules -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n) USING (n)
+            WHERE input.client_rules -> 'trade_status_config' ? (sic_rule.rule -> 'ACTION' ->> CASE sic_check.result[1] WHEN 'true' THEN 'IN' ELSE 'NOT_IN' END))),
 state AS ( -- trade state now
     SELECT affected.*, trade_now.*
     FROM affected,
@@ -118,13 +114,13 @@ reviewed AS (
     SELECT state.*,
            NULLIF(concat_ws(',',
                CASE WHEN state.employee_filter IS NOT NULL THEN 'employee_filter' END,
-               CASE WHEN state.preclear_id IS NOT NULL OR state.current_status = config.match_status THEN 'preclear_linked' END,
+               CASE WHEN state.preclear_id IS NOT NULL OR state.current_status = status_name.matched THEN 'preclear_linked' END,
                CASE WHEN state.status_rows > 1 THEN 'status_changed_by_user' END,
-               CASE WHEN state.proposed_status = config.pending_status THEN 'pending_match_action' END,
+               CASE WHEN state.proposed_status = status_name.pending_match THEN 'pending_match_action' END,
                CASE WHEN state.proposed_status IS NULL THEN 'not_in_rule' END,
                CASE WHEN state.restriction_deleted THEN 'deleted_restriction' END,
                CASE WHEN state.processed_at < state.merge_date THEN 'processed_before_merge' END), '') AS review_reason
-    FROM state, config)
+    FROM state, status_name)
 SELECT reviewed.*,
        reviewed.review_reason IS NULL AND reviewed.current_status IS DISTINCT FROM reviewed.proposed_status AS remediable
 FROM reviewed

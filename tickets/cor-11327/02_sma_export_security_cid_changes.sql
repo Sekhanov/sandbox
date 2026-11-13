@@ -7,7 +7,7 @@
 --   security_cid   - CID of the security in SMA; the engine searched by this one
 --   merge_date     - date of the CID change
 WITH restricted_cids AS (
-    SELECT DISTINCT restriction.cid
+    SELECT restriction.cid
     FROM jsonb_to_recordset(current_setting('missed_restriction.restrictions')::jsonb) AS restriction(cid text)),
 cid_changes AS (
     -- the restriction has the old CID (A1), the security now has the new CID (B2)
