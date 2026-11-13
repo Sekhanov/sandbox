@@ -1,4 +1,4 @@
--- Client DB, read-only. Inputs: client_rules.json, restrictions.json, security_hist_entity.json, --fix-date. Output: candidates.json (for 05).
+-- Client DB, read-only. Inputs: client_rules.json, restrictions.json, security_cid_changes.json, --fix-date. Output: candidates.json (for 05).
 -- Trades processed before the fix that missed a restriction on the other entity ID of their security.
 -- One row per trade; remediable = true means safe to fix with 05, otherwise review_reason says why not.
 -- Cost: one pass over the SECURITY_ID rows of bk_txn_extra (no index on the value); everything else is by index or small.
@@ -20,7 +20,7 @@
 WITH input AS ( -- inputs set by run.js
     SELECT current_setting('missed_restriction.client_rules')::jsonb         AS client_rules,
            current_setting('missed_restriction.restrictions')::jsonb         AS restrictions,
-           current_setting('missed_restriction.security_hist_entity')::jsonb AS security_hist_entity,
+           current_setting('missed_restriction.security_cid_changes')::jsonb AS security_cid_changes,
            current_setting('missed_restriction.fix_date')::date              AS fix_date),
 config AS ( -- client_rules.json
     SELECT input.client_rules AS doc,
@@ -28,10 +28,10 @@ config AS ( -- client_rules.json
            input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_status,
            jsonb_array_length(input.client_rules -> 'sic_rules') > 0              AS has_sic_rules
     FROM input),
-sec_hist AS ( -- security_hist_entity.json
-    SELECT security_hist_entity.*
-    FROM input, jsonb_to_recordset(input.security_hist_entity)
-             AS security_hist_entity(security_id text, restricted_cid text, security_cid text, merge_date date)),
+sec_hist AS ( -- security_cid_changes.json
+    SELECT security_cid_change.*
+    FROM input, jsonb_to_recordset(input.security_cid_changes)
+             AS security_cid_change(security_id text, restricted_cid text, security_cid text, merge_date date)),
 rules AS ( -- client rules in engine order
     SELECT client_rule.ord                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
