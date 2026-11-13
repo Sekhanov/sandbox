@@ -17,15 +17,20 @@
 --   preclear_id          - linked preclear, if any
 --   review_reason        - why a person must decide (empty: safe)
 --   remediable           - true: 05 fixes it
-WITH config AS ( -- client_rules.json
-    SELECT client_rules.doc,
-           client_rules.doc -> 'trade_status_config' ->> 'MATCH_STATUS'         AS match_status,
-           client_rules.doc -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_status,
-           jsonb_array_length(client_rules.doc -> 'sic_rules') > 0              AS has_sic_rules
-    FROM (SELECT current_setting('missed_restriction.client_rules')::jsonb AS doc) client_rules),
+WITH input AS ( -- inputs set by run.js
+    SELECT current_setting('missed_restriction.client_rules')::jsonb         AS client_rules,
+           current_setting('missed_restriction.restrictions')::jsonb         AS restrictions,
+           current_setting('missed_restriction.security_hist_entity')::jsonb AS security_hist_entity,
+           current_setting('missed_restriction.fix_date')::date              AS fix_date),
+config AS ( -- client_rules.json
+    SELECT input.client_rules AS doc,
+           input.client_rules -> 'trade_status_config' ->> 'MATCH_STATUS'         AS match_status,
+           input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_status,
+           jsonb_array_length(input.client_rules -> 'sic_rules') > 0              AS has_sic_rules
+    FROM input),
 sec_hist AS ( -- security_hist_entity.json
-    SELECT *
-    FROM jsonb_to_recordset(current_setting('missed_restriction.security_hist_entity')::jsonb)
+    SELECT security_hist_entity.*
+    FROM input, jsonb_to_recordset(input.security_hist_entity)
              AS security_hist_entity(security_id text, restricted_cid text, security_cid text, merge_date date)),
 rules AS ( -- client rules in engine order
     SELECT client_rule.ord                                                                 AS rule_index,
@@ -45,11 +50,11 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
     JOIN bk_txn_extra rule_status ON rule_status.transaction_id = security_id.transaction_id AND rule_status.is_active IS NOT FALSE
         AND rule_status.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'RULE_STATUS')
         AND rule_status.attribute_value LIKE '%RESTRICTION_CHECK_%'
-        AND rule_status.modified_date < current_setting('missed_restriction.fix_date')::date
+        AND rule_status.modified_date < (SELECT fix_date FROM input)
     JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id),
 restrictions AS MATERIALIZED ( -- restrictions.json, only those with a missed CID
-    SELECT *
-    FROM jsonb_to_recordset(current_setting('missed_restriction.restrictions')::jsonb)
+    SELECT restriction.*
+    FROM input, jsonb_to_recordset(input.restrictions)
              AS restriction(disc_id text, cid text, restriction_deleted boolean)
     WHERE restriction.cid IN (SELECT restricted_cid FROM sec_hist)),
 restriction_fields AS MATERIALIZED ( -- all fields of those restrictions, live and deleted (the engine ignores is_active)
