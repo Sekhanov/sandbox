@@ -275,53 +275,81 @@ Hand-off:
 - **Azure:** trades are processed in-process, one by one.
 - Both call `tradeProcess()` in `serverless/public/functions/tradeProcessV2/tradeProcess.ts`.
 
-### 6.2 Compliance rules (TypeScript, per trade)
+### 6.2 Compliance rules (per trade)
 
-Code: `serverless/public/functions/tradeProcessV2/tradeProcess.ts:88-121`. The steps run in this order; ■ = the trade is finished, the next steps are skipped.
+**In short:** every trade gets a **status** that tells compliance what to do with it (for example *Matched* or *Preclear Not Needed*; each client names its statuses in `trade_status_config`). The engine runs a fixed list of checks; some checks set the status and finish the trade, the rest go on to the next check.
 
-| # | Step | Sets `match_status` | Line |
+Code: `serverless/public/functions/tradeProcessV2/tradeProcess.ts:89-121`.
+
+**Terms**
+- **Preclear:** an employee's request, approved by compliance, to trade a security. Most trades need one.
+  *Example:* on Monday an employee asks to buy 100 ACME shares; compliance approves it the same day. With a 3-business-day window (`APPROVAL_WINDOW_BUS_DAYS = 3`) the employee buys 100 ACME on Wednesday → the trade matches the preclear → *Matched*. Buying next week (window over) or 200 shares (more than approved) → no match → *Pending Match*, compliance follows up.
+- **Restriction:** a client's entry "employees must not trade this company/security", kept on a named list (e.g. *Restricted List*).
+- **Rule:** client configuration (`trade_configs_v2.parameters`) that says which status a trade gets when it is on, or not on, a list.
+- **Status key vs. name:** rules name a key (`PENDING_MATCH_STATUS`); the engine looks it up in the client's `trade_status_config` and saves the name (*Pending Match*) on the trade.
+
+**Statuses**
+
+The status is the result of processing: it tells compliance whether the trade is fine or needs attention. The engine uses the keys below; each client gives them its own names in `trade_status_config`.
+
+| Key | Typical name | Meaning | For compliance |
 |---|---|---|---|
-| 1 | `cookData`: loads the security from SMA, checks the account in the client `account_view`. **Throws** if either is missing. | `PENDING_MATCH_STATUS` (start) | `:156` |
-| 2 | `managedAccount`: `ACCOUNT_MANAGED = Yes` and `MANAGED_ACCOUNT_APPLY_RULES` off | `MANAGED_ACCOUNT` ■ | `:187` |
-| 3 | `nonTradeCheck`: status is not `TRADE` (RNR) | `PRECLR_NOT_NEEDED` ■ | `:207` |
-| 4 | `usGovCheck`: `PRECLEAR_NOT_NEEDED_US_GOV` and the security is US government | `PRECLR_NOT_NEEDED` ■ | `:230` |
-| 5 | `holdingPeriodPreCheck`: only with `HOLDING_PERIOD_ORDER = BEFORE_PRECLEAR_NOT_NEEDED` | `PENDING_MATCH_STATUS` ■ | `:433` |
-| 6 | `preclearNotNeeded`: by security type, region, universe or option close | `PRECLR_NOT_NEEDED` ■ | `:284-306` |
-| 7 | `restrictionCheck`: rules in `RESTRICTION_RULE`, see below | the rule's `ACTION` | `:367` |
-| 8 | `sicCheck`: `SIC_RULES` by the security's SIC code; **overwrites** the status | the rule's `ACTION` | `:392-397` |
-| 9 | `preclearMatch`: runs only if the status is still `PENDING_MATCH_STATUS` | `MATCHING_RESULTS.ACTION` (usually `MATCH_STATUS`) | `:569`, `:594` |
+| `PENDING_MATCH_STATUS` | Pending Match | Start status. The trade needs a preclear and none matched. | Follow up: the employee may have traded without approval. |
+| `MATCH_STATUS` | Matched | An approved preclear fits the trade; the trade is linked to it. | Nothing to do. |
+| `PRECLR_NOT_NEEDED` | Preclear Not Needed | The trade needs no preclear (exempt security, non-trade record, …). | Nothing to do. |
+| `MANAGED_ACCOUNT` | Managed Account | The account is managed by a third party; rules are not applied. | Usually nothing. |
+| any other key | client-defined | Set by a client's restriction or SIC rule (`ACTION`). | As the client defines, e.g. review a possible violation. |
 
-**Statuses.** `match_status` holds a *key*; the client's `trade_status_config` gives the name saved as `STATUS`:
+**The checks, in order**
 
-| Key | Typical name | Meaning |
+| # | Check | When it applies | Status it sets | Trade finished? |
+|---|---|---|---|---|
+| 1 | Load data (`cookData`, `:124-170`) | Always. Loads the security from SMA and the account; **fails** (trade not processed) if either is missing. | Pending Match (start status) | No |
+| 2 | Managed account (`managedAccount`, `:172-198`) | The account is managed and `MANAGED_ACCOUNT_APPLY_RULES` is off. | Managed Account | Yes |
+| 3 | Not a trade (`nonTradeCheck`, `:201-214`) | The record's status is not `TRADE` (a non-trade record, "RNR" in the code). | Preclear Not Needed | Yes |
+| 4 | US government security (`usGovCheck`, `:218-238`) | `PRECLEAR_NOT_NEEDED_US_GOV` is on and the security's company is the US government. | Preclear Not Needed | Yes |
+| 5 | Holding period, early (`holdingPeriodPreCheck`, `:409-438`) | `HOLDING_PERIOD` is on with `HOLDING_PERIOD_ORDER = BEFORE_PRECLEAR_NOT_NEEDED`, and the trade breaks the holding period. | Pending Match | Yes |
+| 6 | Preclear not needed (`preclearNotNeeded`, `:240-315`) | The security type (optionally with the employee's region), universe or option close is exempt. | Preclear Not Needed | **No**: steps 7-8 still run and can replace it |
+| 7 | **Restriction check** (`restrictionCheck`, `:317-372`) | Always (details below). | The status of the first rule that hits | No |
+| 8 | SIC check (`sicCheck`, `:374-407`) | The client has SIC rules (by the company's industry code). | The SIC rule's status; **replaces** the status from steps 6-7 | No |
+| 9 | **Preclear matching** (`preclearMatch`, `:440-611`) | The employee has approved preclears for this security in the approval window (details below). | Matched, or another status from `MATCHING_RESULTS` | — |
+
+So a trade whose status is no longer Pending Match after steps 6-8 (e.g. *Preclear Not Needed* or *Restricted*) keeps that status; preclear matching does not change it (except the late holding-period check below).
+
+**Preclear matching (step 9)**
+1. Takes the employee's preclears for the same security that are approved and whose approval window (`APPROVAL_WINDOW_BUS_DAYS`, optionally `TIME_BASED_APPROVAL_WINDOW` / `RULE_TIME`) covers the trade date.
+2. For each of them, in order:
+   - **Holding period, late** (if `HOLDING_PERIOD` is on and not checked early): the trade breaks it → Pending Match, stop. This replaces any status, also one from steps 6-8.
+   - If the status is not Pending Match → stop, status unchanged.
+   - Compares account, transaction type and quantity (summed over the preclears so far); `MATCHING_RESULTS` maps the combination to a status. Matched → linked to the preclear, stop.
+3. No preclear fits → status unchanged (Pending Match stays Pending Match).
+
+**Restriction check (step 7)**
+1. **Find the restrictions** for the trade: by the security (`SECURITY_ID`) or by its company ID (`CID`) from SMA. A restriction counts only if it was **Active on the trade date** (an *Active* status by the end of that day and no *Cleared*/*Inactive* before it). (`storage/repositories/clientDb/RestrictionRepository.ts`)
+2. **Go through the client's rules in order.** Each rule names lists (`LIST_NAME`, SQL `LIKE` patterns: `%` and `_` are wildcards, case matters) and actions:
+   - `ACTION.IN`: status when the trade **is on** one of the lists;
+   - `ACTION.NOT_IN`: status when it **is not** (an allow-list); `false` = do nothing.
+   - Optional employee filters: `ATTRIBUTE_TYPE` (e.g. only one department) and `AUTH0_CHECK_RULE` (if the employee fails it, the rule is skipped).
+3. **The first rule that sets a status wins**; later rules are not checked.
+
+**Examples** (rules: 1 = *Restricted List* → `IN: RESTRICTED`, 2 = *Watch List* → `IN: PENDING_MATCH_STATUS`; `RESTRICTED` / *Restricted* is a made-up key and name for the example)
+
+| Trade | What happens | Final status |
 |---|---|---|
-| `PENDING_MATCH_STATUS` | Pending Match | Needs a preclear; none matched yet |
-| `MATCH_STATUS` | Matched | An approved preclear matched; the trade is linked to it |
-| `PRECLR_NOT_NEEDED` | Preclear Not Needed | Exempt; rules skipped |
-| `MANAGED_ACCOUNT` | Managed Account | Managed account; rules skipped |
-| any other key | e.g. Restricted | Set by a restriction or SIC rule. **Not `PENDING_MATCH_STATUS`, so preclear matching is skipped.** |
+| Security on the Restricted List | Rule 1 hits → Restricted; rule 2 and preclear matching are skipped. | Restricted |
+| Security on the Watch List only | Rule 1 no; rule 2 hits → Pending Match (same as the start) → preclear matching. | Matched if a preclear fits, else the `MATCHING_RESULTS` status or Pending Match |
+| On no list | No rule hits; status stays Pending Match → preclear matching. | Same as the row above |
 
-**Restriction check** (`restrictionCheck`, `:316-371`):
-- Restrictions are disclosures of type `RESTRICTION` in the client DB (`disclosures` + `attribute_extra`: `CID`, `SECURITY_ID`, `RESTRICTION_LIST_ID`, `STATUS`). Lists: `restriction_lists`.
-- Found by the trade's `SECURITY_ID` or its company `CID` from SMA (`all_entity_ids`, fallback `entity_id`). `is_active` is ignored (`storage/repositories/clientDb/RestrictionRepository.ts:105-123`).
-- Applies on the trade date: an `Active` status row by the end of the day, no `Cleared`/`Inactive` before it (`RestrictionRepository.ts:29-41`).
-- Each rule (`trade_configs_v2.parameters.RESTRICTION_RULE`):
-  - `LIST_NAME`: list names, matched as SQL `LIKE` (`%`, `_` wildcards, case-sensitive) — `RestrictionRepository.ts:28`, `services/AttributeMatcher.ts:102-114`.
-  - `ACTION.IN`: status key when the trade **is** on the list; `ACTION.NOT_IN`: when it **is not** (allow-list). `false` = no action.
-  - `ATTRIBUTE_TYPE` / `AUTH0_CHECK_RULE`: optional employee filters; if `AUTH0_CHECK_RULE` is false the rule is skipped.
-- Rules run in order; **the first rule with an action wins** (`break`).
+The last two rows end the same way: a rule that sets Pending Match does not change the result on its own.
 
-Example: `{"LIST_NAME": ["Restricted List"], "ACTION": {"IN": "PENDING_MATCH_STATUS", "NOT_IN": false}}` — a hit sets Pending Match, which is also the start status, so the trade still goes to preclear matching.
-
-**Preclear match** (`preclearMatch`, `:441-600`): looks for the owner's approved preclears for the same security within `APPROVAL_WINDOW_BUS_DAYS` (or `TIME_BASED_APPROVAL_WINDOW` / `RULE_TIME`), then account, transaction type and quantity. `MATCHING_RESULTS` maps the combination of these checks to a status. A holding-period hit sets `PENDING_MATCH_STATUS`.
-
-**Results:**
-- `match_status` → `bk_txn_extra` row `STATUS` (only one active; later changes add a new row and set the old one inactive).
-- `trade_process_outcome` → `bk_txn_extra` row `RULE_STATUS` and `trade_data.rule_status`. Audit trail, e.g.:
-  `|COOK_DATA:true|MANAGED_ACCT:false|…|RESTRICTION_CHECK_1: true (On Restricted List)|SIC_CHECK:false|OWNER_MATCH:1|MATCHING_RESULTS:true`
-  `RESTRICTION_CHECK_<n>`: rule number; `true`/`false` = action taken; `(On <lists>)` / `(Not on <lists>)` / `(AUTH0_FALSE)`.
-- Matched preclear → `bk_txn_extra` row `MATCHING_PRE_CLEAR_ID`.
-- Dates of these rows: `created_date` = trade date, `modified_date` = processing time (`service.ts:706-707`).
+**What is saved** (client DB, `bk_txn_extra`, one row per item)
+- `STATUS`: the status name. Only one row is active; a later change adds a new row and sets the old one inactive.
+- `RULE_STATUS`: a log of every check, e.g.
+  `|COOK_DATA:true|MANAGED_ACCT:false|…|RESTRICTION_CHECK_1: true (On Restricted List)|SIC_CHECK:false|MATCHING_RESULTS:true`
+  - `RESTRICTION_CHECK_<n>: true/false`: rule *n* set a status or not; then `(On <lists>)`, `(Not on <lists>)` or `(AUTH0_FALSE)` = rule skipped for this employee.
+  - Also copied to the central DB: `trade_data.rule_status`.
+- `MATCHING_PRE_CLEAR_ID`: the preclear the trade matched, if any.
+- Dates: `created_date` = trade date, `modified_date` = processing time (`service.ts:706-707`).
 
 ### 6.3 Save (`loadToTarget`)
 
