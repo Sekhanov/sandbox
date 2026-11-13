@@ -38,8 +38,7 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
            sec_hist.security_id, sec_hist.security_cid, sec_hist.restricted_cid, sec_hist.merge_date,
            rule_status.attribute_value AS rule_status,
            rule_status.modified_date AS processed_at, -- created_date is the trade date
-           (SELECT min(fired[1]::int)
-            FROM regexp_matches(rule_status.attribute_value, 'RESTRICTION_CHECK_(\d+): true', 'g') fired) AS first_fired_rule
+           substring(rule_status.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule
     FROM sec_hist
     JOIN bk_txn_extra security_id ON security_id.attribute_value = sec_hist.security_id AND security_id.is_active IS NOT FALSE
         AND security_id.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
