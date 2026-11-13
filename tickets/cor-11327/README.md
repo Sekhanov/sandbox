@@ -10,8 +10,8 @@ Run them in this order, once per client. Each script uses the files made by the 
 
 | Step | Database | Question it answers | Uses | Makes |
 |---|---|---|---|---|
-| `00` | SMA | Did any company change its ID more than once (`A1` → `B2` → `C3`)? Must be 0: only one change is handled. | — | count on screen |
-| `01` | Client | Which companies did the client ever restrict (including edited and deleted restrictions)? | — | `restrictions.json` |
+| `00` | SMA | Did any company change its ID more than once (`A1` → `B2` → `C3`)? Must be 0: FactSet links every old ID to the latest one. Safety check. | — | count on screen |
+| `01` | Client | Which restrictions did the client ever have, and with which company IDs (including edited and deleted ones)? | — | `restrictions.json` |
 | `02` | SMA | Which of them changed their ID, and which shares carry the other ID? | `restrictions.json` | `security_cid_changes.json` |
 | `03` | Central | Which rules does the client use (lists that block a trade, status they set)? | `--client` | `client_rules.json` |
 | `04` | Client | Which trades in those shares were approved by mistake before the fix? Shows the correct status, and `remediable` (safe to fix) or `review_reason` (a person decides). Changes nothing. | files from `01`, `02`, `03`, `--fix-date` | `candidates.json` |
@@ -55,7 +55,7 @@ CREATE TABLE public.missed_restriction_status_backup (
 
 A trade is listed when all of these hold:
 1. Its security is in `security_cid_changes.json` (from `02`).
-2. The engine ran the restriction check (`RULE_STATUS` contains `RESTRICTION_CHECK_`) before `--fix-date`.
+2. The engine ran the restriction check (`RULE_STATUS` contains `RESTRICTION_CHECK_`) and processed the trade before `--fix-date` (`modified_date` of `RULE_STATUS`; its `created_date` is the trade date).
 3. A restriction has the CID the engine missed (`restricted_cid`), live or deleted.
 4. The engine could not find that restriction: when the trade was processed, the restriction had no CID row equal to `security_cid` and no `SECURITY_ID` row equal to the trade's security. (After a merge the app may add the new CID; then the engine found it.)
 5. The restriction was active on the trade date: an `Active` status row by the end of that day, no `Cleared`/`Inactive` before it.
