@@ -94,7 +94,8 @@ first_hit AS ( -- the engine stops at the first rule with an action
 affected AS ( -- without trades whose result the missed restriction could not change
     SELECT first_hit.*
     FROM first_hit, input, status_name
-    WHERE (first_hit.first_fired_rule IS NOT NULL OR first_hit.proposed_status IS DISTINCT FROM status_name.pending_match) -- else: Pending Match is the start status, same result
+    WHERE (first_hit.first_fired_rule IS NOT NULL OR first_hit.proposed_status IS DISTINCT FROM status_name.pending_match
+           OR first_hit.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true') -- else: the status was still the start status Pending Match, same result
       AND NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins
             SELECT 1
             FROM regexp_matches(first_hit.rule_status, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)

@@ -1,0 +1,1 @@
+transaction_id,trade_date,security_name,security_id,security_cid,restricted_cid,merge_date,rule_status,processed_at,first_fired_rule,disc_id,restriction_deleted,restriction_list_name,rule_index,proposed_status,employee_filter,current_status,status_rows,preclear_id,review_reason,remediable

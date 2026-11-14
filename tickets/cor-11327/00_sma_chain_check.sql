@@ -1,4 +1,4 @@
--- SMA, read-only. Run once per region.
+-- SMA, read-only.
 -- FactSet can replace a company's entity ID (old -> new). It links every old ID to the latest one,
 -- so chains (abc -> def -> xyz) must be 0. Safety check.
 -- Result columns:

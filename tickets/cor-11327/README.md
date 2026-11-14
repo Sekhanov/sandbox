@@ -66,7 +66,7 @@ A trade is listed when all of these hold:
 7. Per trade, only the first such rule counts (the engine stops at the first rule with an action). Its `IN` status is `proposed_status`.
 
 Not listed, because the missed restriction could not change the result:
-- The rule sets Pending Match and no rule fired: Pending Match is the start status, so the trade went through preclear matching anyway.
+- The rule sets Pending Match, no rule fired and the trade was not exempted before (no `PRECLR_NOTNEEDED_…:true` in `RULE_STATUS`): its status was still the start status Pending Match, so it went through preclear matching anyway.
 - A SIC rule set the status after the restriction check (`SIC_CHECK` in `RULE_STATUS`): its status replaces any restriction status.
 
 `remediable = true`: no `review_reason` and `proposed_status` differs from `current_status`. `05` fixes it.
@@ -81,7 +81,7 @@ For each trade with a `review_reason`, do the check of every reason in it (a tra
 | `employee_filter` | The rule applies only to employees with an attribute (`employee_filter` column, e.g. a department). | Did the employee have that attribute value on `trade_date`? | Yes |
 | `preclear_linked` | The trade is matched to an approved preclear (`preclear_id`) or has the Matched status. | Must the restriction apply despite the approved preclear? | Yes |
 | `status_changed_by_user` | Someone changed the status after processing (`status_rows` > 1). | Was the change made without knowing about the restriction (trade history in the app)? | Yes |
-| `pending_match_action` | The missed rule sets Pending Match, but a later rule fired. With the restriction, the trade would have stopped at Pending Match and gone to preclear matching. | Does an approved preclear match this trade? | No (yes: match the preclear in the app instead) |
+| `pending_match_action` | The missed rule sets Pending Match, but a later rule fired or the trade was exempt (*Preclear Not Needed*). With the restriction, the trade would have become Pending Match and gone to preclear matching. | Does an approved preclear match this trade? | No (yes: match the preclear in the app instead) |
 | `not_in_rule` | An allow-list rule (`NOT_IN`) fired because the restriction was missed. The correct status is the result of the next rules. | Which status would the next rules in `client_rules.json` give? | Always; set the status you found |
 | `deleted_restriction` | The restriction was deleted; the database has no deletion date. | Was it deleted after `trade_date` (ask the client's compliance team)? | Yes |
 | `processed_before_merge` | The engine processed the trade before the CID change, so it probably searched by the restricted CID and the bug did not apply. | Did the engine know the new CID already (SMA was updated before `merge_date`)? | Yes |
