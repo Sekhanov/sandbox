@@ -101,6 +101,26 @@ Everything an employee or compliance officer "discloses" is a **disclosure**: a 
 | `GIFT_ENTERTAINMENT` | Gift or entertainment | `GE_VALUE`, `GE_DATE`, `GE_PARTICIPANT_LIST`, `GE_CATEGORY`, `GE_DIRECTION`, `STATUS` | `annual_gift_limit_rule` |
 | *(not filtered)* | Trading window | `WINDOW_OPEN`, `WINDOW_CLOSE`, `WINDOW_TYPE`, `STATUS` | rulesEngineV2 context loader (`TRADING_WINDOW_*_OPEN`, checked via `comparison_rule`). See `preclear-rules-engine.md` |
 
+**Example: one restriction and its list.** The list is one more attribute row; its value is the `restriction_lists` id stored as text.
+
+```
+disclosures:     disc_id = R1, disc_type → 'RESTRICTION'
+attribute_extra: attribute_id = R1
+    CID                 │ A1
+    SECURITY_ID         │ XYZ-123
+    STATUS              │ Active
+    RESTRICTION_LIST_ID │ 7  ──► restriction_lists: restriction_list_id = 7, restriction_list_name = 'Restricted List'
+```
+
+Join used by the trade process (`RestrictionRepository.ts`); the rules' `LIST_NAME` patterns match the list name:
+
+```sql
+JOIN attribute_extra ae_list_id ON ae_list_id.attribute_id = d.disc_id
+ AND ae_list_id.attribute_extra_type_id = <id of RESTRICTION_LIST_ID>
+JOIN restriction_lists rl ON ae_list_id.attribute_value = rl.restriction_list_id::text
+ AND rl.restriction_list_name LIKE ANY (ARRAY[:listNames])
+```
+
 **Only write by the service:** account feedback (`rulesEngineV2/attributes/service.ts`).
 1. Deactivate the old `ACCOUNT_FEED_STATUS`.
 2. Insert new `ACCOUNT_FEED_STATUS`, `COMMENT` and `COMPLIANCE_NOTE` rows, authored by the support user.
