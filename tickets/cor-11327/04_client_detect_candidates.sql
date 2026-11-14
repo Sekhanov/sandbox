@@ -50,40 +50,36 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
         AND rule_status.attribute_value LIKE '%RESTRICTION_CHECK_%'
         AND rule_status.modified_date < (SELECT fix_date FROM input)
     JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id),
-changed_cid_restrictions AS ( -- restrictions.json, only those stored on a changed CID
-    SELECT restriction.*
-    FROM input, jsonb_to_recordset(input.restrictions)
-             AS restriction(disc_id text, cid text, restriction_deleted boolean)
-    WHERE restriction.cid IN (SELECT restricted_cid FROM cid_changes)),
-restriction_attributes AS ( -- all fields of those restrictions, live and deleted (the engine ignores is_active)
-    SELECT field.attribute_id, field_type.attribute_type, field.attribute_value, field.created_date
-    FROM (SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM attribute_extra
+restriction_attributes AS ( -- restrictions.json stored on a changed CID, with all their fields, live and deleted (the engine ignores is_active)
+    SELECT restriction.disc_id, restriction.cid, restriction.restriction_deleted,
+           field_type.attribute_type, field.attribute_value, field.created_date
+    FROM input, jsonb_to_recordset(input.restrictions) AS restriction(disc_id text, cid text, restriction_deleted boolean),
+         (SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM attribute_extra
           UNION ALL
           SELECT attribute_id, attribute_extra_type_id, attribute_value, created_date FROM migdb.deleted_attribute_extra) field
     JOIN attribute_extra_types field_type USING (attribute_extra_type_id)
-    WHERE field.attribute_id IN (SELECT disc_id FROM changed_cid_restrictions)),
-missed AS ( -- restriction the engine did not find, active on the trade date
-    SELECT trades.*, restriction.disc_id, restriction.restriction_deleted
+    WHERE field.attribute_id = restriction.disc_id
+      AND restriction.cid IN (SELECT restricted_cid FROM cid_changes)),
+missed AS ( -- restriction the engine did not find, active on the trade date (may repeat; first_hit keeps one per trade)
+    SELECT trades.*, active_status.disc_id, active_status.restriction_deleted
     FROM trades
-    JOIN changed_cid_restrictions restriction ON restriction.cid = trades.restricted_cid
-    WHERE NOT EXISTS ( -- the engine found it: a CID or SECURITY_ID row it searched by existed at processing time
+    JOIN restriction_attributes active_status ON active_status.cid = trades.restricted_cid -- Active by the end of the trade date ...
+        AND active_status.attribute_type = 'STATUS' AND active_status.attribute_value = 'Active'
+        AND active_status.created_date < trades.trade_date + 1
+    WHERE NOT EXISTS ( -- ... and not ended before the trade date
+            SELECT 1 FROM restriction_attributes end_status
+            WHERE end_status.disc_id = active_status.disc_id AND end_status.attribute_type = 'STATUS'
+              AND end_status.attribute_value IN ('Cleared', 'Inactive')
+              AND end_status.created_date >= active_status.created_date AND end_status.created_date < trades.trade_date)
+      AND NOT EXISTS ( -- the engine found it: a CID or SECURITY_ID row it searched by existed at processing time
             SELECT 1 FROM restriction_attributes found
-            WHERE found.attribute_id = restriction.disc_id AND found.created_date <= trades.processed_at
+            WHERE found.disc_id = active_status.disc_id AND found.created_date <= trades.processed_at
               AND ((found.attribute_type = 'CID' AND found.attribute_value = trades.security_cid)
-                OR (found.attribute_type = 'SECURITY_ID' AND found.attribute_value = trades.security_id)))
-      AND EXISTS ( -- Active by the end of the trade date ...
-            SELECT 1 FROM restriction_attributes active_status
-            WHERE active_status.attribute_id = restriction.disc_id AND active_status.attribute_type = 'STATUS' AND active_status.attribute_value = 'Active'
-              AND active_status.created_date < trades.trade_date + 1
-              AND NOT EXISTS ( -- ... and not ended before the trade date
-                    SELECT 1 FROM restriction_attributes end_status
-                    WHERE end_status.attribute_id = restriction.disc_id AND end_status.attribute_type = 'STATUS'
-                      AND end_status.attribute_value IN ('Cleared', 'Inactive')
-                      AND end_status.created_date >= active_status.created_date AND end_status.created_date < trades.trade_date))),
+                OR (found.attribute_type = 'SECURITY_ID' AND found.attribute_value = trades.security_id)))),
 hits AS ( -- rules whose list has the missed restriction and that would have changed the result
     SELECT missed.*, list.restriction_list_name, rules.rule_index, rules.proposed_status, rules.employee_filter
     FROM missed
-    JOIN restriction_attributes list_id ON list_id.attribute_id = missed.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
+    JOIN restriction_attributes list_id ON list_id.disc_id = missed.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
     JOIN rules ON list.restriction_list_name LIKE ANY (rules.list_patterns)
     WHERE missed.rule_status NOT LIKE '%RESTRICTION_CHECK_' || rules.rule_index || ': false (AUTH0_FALSE)%' -- rule skipped for this employee
