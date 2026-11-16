@@ -30,7 +30,7 @@ cid_changes AS ( -- security_cid_changes.json
     SELECT cid_change.*
     FROM input, jsonb_to_recordset(input.security_cid_changes)
              AS cid_change(security_id text, restricted_cid text, security_cid text, merge_date date)),
-rules AS ( -- client rules in engine order
+cleint_rules AS ( -- client rules in engine order
     SELECT client_rule.ord                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
            input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
@@ -61,7 +61,7 @@ restr_attr AS ( -- restrictions.json stored on a changed CID, with all their fie
     WHERE attr.attribute_id = restr.disc_id
       AND restr.cid IN (SELECT restricted_cid FROM cid_changes)),
 missed AS ( -- trades with a restriction the engine missed: it was active on the trade date, but stored on the other CID
-            -- one row per Active status row, so a pair can repeat (re-activated, soft-deleted); first_hit keeps one per trade
+            -- one row per Active status row, so a pair can repeat (re-activated, soft-deleted); first_would_fire_rule keeps one per trade
     SELECT trades.*, active_status.disc_id, active_status.restriction_deleted
     FROM trades
     JOIN restr_attr active_status ON active_status.cid = trades.restricted_cid
@@ -77,25 +77,25 @@ missed AS ( -- trades with a restriction the engine missed: it was active on the
             WHERE matching_id.disc_id = active_status.disc_id AND matching_id.created_date <= trades.processed_at
               AND ((matching_id.attribute_type = 'CID' AND matching_id.attribute_value = trades.security_cid)
                 OR (matching_id.attribute_type = 'SECURITY_ID' AND matching_id.attribute_value = trades.security_id)))),
-hits AS ( -- rules whose list has the missed restriction and that would have changed the result
-    SELECT missed.*, list.restriction_list_name, rules.rule_index, rules.proposed_status, rules.employee_filter
+would_fire_rules AS ( -- rules whose list has the missed restriction and that would have changed the result
+    SELECT missed.*, list.restriction_list_name, cleint_rules.rule_index, cleint_rules.proposed_status, cleint_rules.employee_filter
     FROM missed
     JOIN restr_attr list_id ON list_id.disc_id = missed.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
-    JOIN rules ON list.restriction_list_name LIKE ANY (rules.list_patterns)
-    WHERE missed.rule_status NOT LIKE '%RESTRICTION_CHECK_' || rules.rule_index || ': false (AUTH0_FALSE)%' -- rule skipped for this employee
-      AND ((rules.proposed_status IS NOT NULL AND coalesce(missed.first_fired_rule > rules.rule_index, true)) -- IN rule would have fired first
-        OR missed.rule_status LIKE '%RESTRICTION_CHECK_' || rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
-first_hit AS ( -- the engine stops at the first rule with an action
-    SELECT DISTINCT ON (transaction_id) * FROM hits ORDER BY transaction_id, rule_index, disc_id),
+    JOIN cleint_rules ON list.restriction_list_name LIKE ANY (cleint_rules.list_patterns)
+    WHERE missed.rule_status NOT LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
+      AND ((cleint_rules.proposed_status IS NOT NULL AND coalesce(missed.first_fired_rule > cleint_rules.rule_index, true)) -- IN rule would have fired first
+        OR missed.rule_status LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
+first_would_fire_rule AS ( -- the engine stops at the first rule with an action
+    SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
 affected AS ( -- without trades whose result the missed restriction could not change
-    SELECT first_hit.*
-    FROM first_hit, input, status_name
-    WHERE (first_hit.first_fired_rule IS NOT NULL OR first_hit.proposed_status IS DISTINCT FROM status_name.pending_match
-           OR first_hit.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true') -- else: the status was still the start status Pending Match, same result
+    SELECT first_would_fire_rule.*
+    FROM first_would_fire_rule, input, status_name
+    WHERE (first_would_fire_rule.first_fired_rule IS NOT NULL OR first_would_fire_rule.proposed_status IS DISTINCT FROM status_name.pending_match
+           OR first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true') -- else: the status was still the start status Pending Match, same result
       AND NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins
             SELECT 1
-            FROM regexp_matches(first_hit.rule_status, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
+            FROM regexp_matches(first_would_fire_rule.rule_status, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
             JOIN jsonb_array_elements(input.client_rules -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n) USING (n)
             WHERE input.client_rules -> 'trade_status_config' ? (sic_rule.rule -> 'ACTION' ->> CASE sic_check.result[1] WHEN 'true' THEN 'IN' ELSE 'NOT_IN' END))),
 state AS ( -- trade state now
