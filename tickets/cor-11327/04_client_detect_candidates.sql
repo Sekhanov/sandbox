@@ -43,13 +43,19 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
            rule_status.modified_date AS processed_at, -- created_date is the trade date
            substring(rule_status.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule
     FROM cid_changes
+    CROSS JOIN input
     JOIN bk_txn_extra security_id ON security_id.attribute_value = cid_changes.security_id AND security_id.is_active IS NOT FALSE
         AND security_id.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
     JOIN bk_txn_extra rule_status ON rule_status.transaction_id = security_id.transaction_id AND rule_status.is_active IS NOT FALSE
         AND rule_status.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'RULE_STATUS')
         AND rule_status.attribute_value LIKE '%RESTRICTION_CHECK_%'
-        AND rule_status.modified_date < (SELECT fix_date FROM input)
-    JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id),
+        AND rule_status.modified_date < input.fix_date
+    JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id
+    WHERE NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins, a missed restriction changes nothing
+            SELECT 1
+            FROM regexp_matches(rule_status.attribute_value, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
+            JOIN jsonb_array_elements(input.client_rules -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n) USING (n)
+            WHERE input.client_rules -> 'trade_status_config' ? (sic_rule.rule -> 'ACTION' ->> CASE sic_check.result[1] WHEN 'true' THEN 'IN' ELSE 'NOT_IN' END))),
 restr_attr AS ( -- restrictions.json stored on a changed CID, with all their fields, live and deleted (the engine ignores is_active)
     SELECT restr.disc_id,restr.cid,restr.restriction_deleted,
            field_type.attribute_type,attr.attribute_value,attr.created_date
@@ -90,14 +96,9 @@ first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
 affected AS ( -- without trades whose result the missed restriction could not change
     SELECT first_would_fire_rule.*
-    FROM first_would_fire_rule, input, status_name
-    WHERE (first_would_fire_rule.first_fired_rule IS NOT NULL OR first_would_fire_rule.proposed_status IS DISTINCT FROM status_name.pending_match
-           OR first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true') -- else: the status was still the start status Pending Match, same result
-      AND NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins
-            SELECT 1
-            FROM regexp_matches(first_would_fire_rule.rule_status, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
-            JOIN jsonb_array_elements(input.client_rules -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n) USING (n)
-            WHERE input.client_rules -> 'trade_status_config' ? (sic_rule.rule -> 'ACTION' ->> CASE sic_check.result[1] WHEN 'true' THEN 'IN' ELSE 'NOT_IN' END))),
+    FROM first_would_fire_rule, status_name
+    WHERE first_would_fire_rule.first_fired_rule IS NOT NULL OR first_would_fire_rule.proposed_status IS DISTINCT FROM status_name.pending_match
+       OR first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true'), -- else: the status was still the start status Pending Match, same result
 state AS ( -- trade state now
     SELECT affected.*, trade_now.*
     FROM affected,
