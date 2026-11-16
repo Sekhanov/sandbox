@@ -42,16 +42,15 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
            rule_status.attribute_value AS rule_status,
            rule_status.modified_date AS processed_at, -- created_date is the trade date
            substring(rule_status.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule
-    FROM cid_changes
-    CROSS JOIN input
+    FROM input, cid_changes
     JOIN bk_txn_extra security_id ON security_id.attribute_value = cid_changes.security_id AND security_id.is_active IS NOT FALSE
         AND security_id.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
     JOIN bk_txn_extra rule_status ON rule_status.transaction_id = security_id.transaction_id AND rule_status.is_active IS NOT FALSE
         AND rule_status.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'RULE_STATUS')
         AND rule_status.attribute_value LIKE '%RESTRICTION_CHECK_%'
-        AND rule_status.modified_date < input.fix_date
     JOIN bk_txn trade ON trade.transaction_id = security_id.transaction_id
-    WHERE NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins, a missed restriction changes nothing
+    WHERE rule_status.modified_date < input.fix_date
+      AND NOT EXISTS ( -- a SIC rule set the status after the restriction check: its status wins, a missed restriction changes nothing
             SELECT 1
             FROM regexp_matches(rule_status.attribute_value, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
             JOIN jsonb_array_elements(input.client_rules -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n) USING (n)

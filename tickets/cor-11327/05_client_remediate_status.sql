@@ -1,13 +1,14 @@
--- Client DB. Input: candidates.json (04). Fixes the rows with remediable = true.
--- Sets the new status as the engine's status change does (ExceptionsRepository.bulkUpdateExceptionStatus):
--- active STATUS and COMMENT rows inactive, new STATUS + COMMENT rows. Each change is saved in the backup table (for 06).
--- Dry run unless --commit.
+-- Client DB. Input: candidates.json (04). Output: remediation.json (for 06, written only with --commit). Fixes the rows with remediable = true.
+-- Sets the new status as the app's status change does (ExceptionsRepository.bulkUpdateExceptionStatus):
+-- active STATUS and COMMENT rows inactive, new STATUS + COMMENT rows. Dry run unless --commit.
 -- Result columns:
 --   transaction_id  - the trade
 --   current_status  - status found by 04
 --   proposed_status - status to set
 --   applied         - true: changed now; false: skipped (status is no longer the one 04 found, e.g. already fixed)
 --   status_now      - status after this run
+--   old_extra_id, old_comment_extra_ids            - rows set inactive (06 makes them active again)
+--   new_status_extra_id, new_comment_extra_id      - rows added (06 deletes them)
 BEGIN;
 
 WITH fixes AS (
@@ -18,7 +19,7 @@ WITH fixes AS (
 support AS (SELECT user_key FROM userdb.users WHERE email_address = 'support@paragondatalabs.com'),
 target AS ( -- active status still the one 04 found (any change since, incl. this fix, adds a new status row)
     SELECT fixes.transaction_id, fixes.proposed_status AS new_status, support.user_key,
-           old_status.extra_id AS old_extra_id, old_status.attribute_value AS old_status,
+           old_status.extra_id AS old_extra_id,
            ARRAY(SELECT old_comment.extra_id FROM bk_txn_extra old_comment
                  WHERE old_comment.transaction_id = fixes.transaction_id AND old_comment.is_active IS NOT FALSE
                    AND old_comment.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'COMMENT')) AS old_comment_extra_ids
@@ -45,26 +46,20 @@ new_comment AS (
            target.user_key, target.user_key, true
     FROM target
     RETURNING extra_id, transaction_id)
-INSERT INTO public.missed_restriction_status_backup
-    (transaction_id, old_extra_id, old_comment_extra_ids, old_status, new_status, new_status_extra_id, new_comment_extra_id)
-SELECT target.transaction_id, target.old_extra_id, target.old_comment_extra_ids, target.old_status, target.new_status,
-       new_status.extra_id, new_comment.extra_id
-FROM target
-JOIN new_status USING (transaction_id)
-JOIN new_comment USING (transaction_id);
-
--- Result: every remediable trade, whether it changed now, and its status now.
-SELECT candidate.transaction_id, candidate.current_status, candidate.proposed_status,
-       backup.transaction_id IS NOT NULL AS applied,
-       (SELECT string_agg(status.attribute_value, ';')
-        FROM bk_txn_extra status JOIN bk_txn_extra_types status_type USING (extra_type_id)
-        WHERE status.transaction_id = candidate.transaction_id AND status.is_active IS NOT FALSE
-          AND status_type.attribute_type = 'STATUS') AS status_now
-FROM jsonb_to_recordset(current_setting('missed_restriction.candidates')::jsonb)
-         AS candidate(transaction_id text, current_status text, proposed_status text, remediable boolean)
-LEFT JOIN public.missed_restriction_status_backup backup
-    ON backup.transaction_id = candidate.transaction_id AND backup.applied_at = now()
-WHERE candidate.remediable;
+-- Result: every remediable trade, whether it changed now, its status now, and the ids 06 needs to undo the change.
+SELECT fixes.transaction_id, fixes.current_status, fixes.proposed_status,
+       new_status.extra_id IS NOT NULL AS applied,
+       CASE WHEN new_status.extra_id IS NOT NULL THEN fixes.proposed_status
+            ELSE (SELECT string_agg(status.attribute_value, ';') -- unchanged trade: this statement still sees its rows as they were
+                  FROM bk_txn_extra status JOIN bk_txn_extra_types status_type USING (extra_type_id)
+                  WHERE status.transaction_id = fixes.transaction_id AND status.is_active IS NOT FALSE
+                    AND status_type.attribute_type = 'STATUS') END AS status_now,
+       target.old_extra_id, target.old_comment_extra_ids,
+       new_status.extra_id AS new_status_extra_id, new_comment.extra_id AS new_comment_extra_id
+FROM fixes
+LEFT JOIN target ON target.transaction_id = fixes.transaction_id
+LEFT JOIN new_status ON new_status.transaction_id = fixes.transaction_id
+LEFT JOIN new_comment ON new_comment.transaction_id = fixes.transaction_id;
 
 -- Dry run. Under the CNG use COMMIT (app: --commit), then ask for the PERSONAL_TRADE cache refresh.
 ROLLBACK;

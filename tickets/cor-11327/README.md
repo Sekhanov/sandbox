@@ -15,8 +15,8 @@ Run once per client, in order. Each script uses the files of the previous ones.
 | `02` | SMA | Which of those IDs changed, and which securities carry the other ID. | `security_cid_changes.json` |
 | `03` | Central | The client's rules and status names. | `client_rules.json` |
 | `04` | Client | Affected trades with the correct status. Read-only. | `candidates.json` |
-| `05` | Client | Sets the correct status on every `remediable` trade, with a backup. | result on screen |
-| `06` | Client | Undoes `05`. | result on screen |
+| `05` | Client | Sets the correct status on every `remediable` trade. | `remediation.json` (only with `--commit`) |
+| `06` | Client | Undoes `05` from `remediation.json`. | result on screen |
 
 `05` and `06` roll back unless you add `--commit`.
 
@@ -31,40 +31,30 @@ npm run 01
 npm run 02
 npm run 03 -- --client ACME
 npm run 04 -- --fix-date 2026-10-14         # fix deploy date in the region
+npm run 05 -- --commit                      # without --commit: dry run
+npm run 06 -- --commit                      # only to undo 05
 ```
 
 Output: JSON in `out/missed_restriction/`, CSV of every step in `out/steps/` (`--dir` changes `out`).
 
-**Fix (under a CNG):**
-1. A DBA creates the backup table:
-   ```sql
-   CREATE TABLE public.missed_restriction_status_backup (
-       transaction_id text NOT NULL, old_extra_id int NOT NULL, old_comment_extra_ids int[] NOT NULL, old_status text, new_status text NOT NULL,
-       new_status_extra_id int NOT NULL, new_comment_extra_id int NOT NULL,
-       applied_at timestamptz NOT NULL DEFAULT now(), rolled_back_at timestamptz
-   );
-   ```
-2. `npm run 05` (dry run, check `applied`), then `npm run 05 -- --commit`.
-3. Ask operations for the `PERSONAL_TRADE` cache refresh.
-
-Undo: `npm run 06`, then `npm run 06 -- --commit`, then the cache refresh.
-
 ## How `04` decides
 
-A trade is listed when:
-1. Its security is in `security_cid_changes.json`.
-2. The engine ran the restriction check on it before `--fix-date`.
-3. A restriction on the other ID was active on the trade date, and the engine could not find it (at processing time the restriction had no row with the ID the engine searched by).
-4. That restriction's list matches a rule that would have changed the result: an `IN` rule before the rule that fired, or a `NOT_IN` rule that fired only because the restriction was missed. Rules the employee was skipped for (`AUTH0_FALSE`) don't count; the first matching rule wins. Its status is `proposed_status`.
+Steps in script order (CTE names in brackets):
 
-Not listed, because the result would be the same:
-- The rule sets Pending Match and the trade was still Pending Match (no rule fired, not exempt).
-- A SIC rule set the final status (it replaces any restriction status).
+1. **Trades** (`trades`): trades of the securities from `02` that the engine checked for restrictions (`RESTRICTION_CHECK_` in `RULE_STATUS`) before `--fix-date`. Skipped: trades whose final status a SIC rule set, because it replaces any restriction status.
+2. **Missed restriction** (`missed`): a restriction on the other ID (live or deleted) that
+   - was active on the trade date: an `Active` status by the end of that day, not `Cleared`/`Inactive` before it;
+   - the engine could not find: at processing time it had no `CID` / `SECURITY_ID` row equal to the IDs the engine searched by.
+3. **Rule that would fire** (`would_fire_rules`, `first_would_fire_rule`): a client rule whose `LIST_NAME` matches the restriction's list and that would have changed the result:
+   - an `IN` rule before the rule that fired (or no rule fired), or
+   - a `NOT_IN` rule that fired only because the restriction was missed.
 
-Result:
-- `remediable = true`: safe, `05` fixes it.
-- `remediable = false`, `review_reason` empty: the status is already correct.
-- `review_reason` set: a person decides (below).
+   Rules the employee was skipped for (`AUTH0_FALSE` in `RULE_STATUS`) don't count. Only the first such rule counts, as in the engine; its status is `proposed_status`.
+4. **Result changes** (`affected`): skipped when that rule sets Pending Match and the trade was still Pending Match (no rule fired and the security was not exempt), because the status would be the same.
+5. **Decision** (`reviewed`): `review_reason` lists what a person must check (see Review).
+   - `remediable = true`: no `review_reason` and the status differs from `proposed_status`; `05` fixes it.
+   - `remediable = false`, empty `review_reason`: the status is already correct.
+   - `review_reason` set: a person decides.
 
 ## Review
 

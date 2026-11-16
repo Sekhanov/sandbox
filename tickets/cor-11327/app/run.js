@@ -6,15 +6,15 @@ import pg from 'pg';
 import { stringify } from 'csv-stringify/sync';
 
 // Per script: database env prefix (as in the services), required options, input files (from earlier scripts),
-// output file (all result rows; single: only the value of the first row and column).
+// output file (all result rows; single: only the value of the first row and column; commitOnly: only with --commit, never overwritten).
 const SCRIPTS = {
   '00': { db: 'RDS' },
   '01': { db: 'CLIENT_DB', output: 'restrictions.json' },
   '02': { db: 'RDS', inputs: ['restrictions.json'], output: 'security_cid_changes.json' },
   '03': { db: 'DB', required: ['client'], output: 'client_rules.json', single: true },
   '04': { db: 'CLIENT_DB', required: ['fix-date'], inputs: ['client_rules.json', 'restrictions.json', 'security_cid_changes.json'], output: 'candidates.json' },
-  '05': { db: 'CLIENT_DB', inputs: ['candidates.json'] },
-  '06': { db: 'CLIENT_DB' },
+  '05': { db: 'CLIENT_DB', inputs: ['candidates.json'], output: 'remediation.json', commitOnly: true },
+  '06': { db: 'CLIENT_DB', inputs: ['remediation.json'] },
 };
 
 process.loadEnvFile(path.join(import.meta.dirname, '.env'));
@@ -48,6 +48,14 @@ fs.mkdirSync(path.join(opt.dir, 'steps'), { recursive: true });
 const settings = [['client_id', opt.client], ['fix_date', opt['fix-date']],
   ...(script.inputs ?? []).map((f) => [path.parse(f).name, fs.readFileSync(path.join(jsonDir, f), 'utf8')])];
 
+// The commitOnly output is the only record of what was changed (06 needs it): check it before anything is committed.
+const outputFile = script.output && path.join(jsonDir, script.output);
+const writeOutput = script.output && (!script.commitOnly || opt.commit);
+if (script.commitOnly && opt.commit && fs.existsSync(outputFile)) {
+  console.error(`${outputFile} exists: it is needed to undo an earlier commit. Move it away first.`);
+  process.exit(1);
+}
+
 const env = (key) => process.env[`${script.db}_${key}`];
 const db = new pg.Client({ host: env('HOST'), port: env('PORT'), database: env('DATABASE') ?? env('NAME'), user: env('USERNAME'), password: env('PASSWORD') });
 await db.connect();
@@ -69,9 +77,10 @@ try {
   });
   const last = results.at(-1);
   if (script.single && !last?.rows.length) throw new Error(`Script ${name} returned no row`); // e.g. unknown client
-  if (script.output && last) {
+  if (writeOutput && last) {
     const data = script.single ? Object.values(last.rows[0])[0] : last.rows;
-    fs.writeFileSync(path.join(jsonDir, script.output), JSON.stringify(data, null, 2));
+    fs.writeFileSync(outputFile, JSON.stringify(data, null, 2), { flag: script.commitOnly ? 'wx' : 'w' });
+    console.log(`\nSaved ${outputFile}`);
   }
 } finally {
   await db.end();
