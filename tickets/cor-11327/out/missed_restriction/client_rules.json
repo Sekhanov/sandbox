@@ -1,13 +1,72 @@
 {
-  "sic_rules": [],
+  "sic_rules": [
+    {
+      "ACTION": {
+        "IN": "PENDING_MATCH_STATUS",
+        "NOT_IN": false
+      },
+      "SIC_CODES": [
+        "8051"
+      ]
+    }
+  ],
   "restriction_rules": [
+    {
+      "ACTION": {
+        "IN": "PRECLR_NOT_NEEDED",
+        "NOT_IN": false
+      },
+      "LIST_NAME": [
+        "Allow List"
+      ]
+    },
     {
       "ACTION": {
         "IN": "PENDING_MATCH_STATUS",
         "NOT_IN": false
       },
       "LIST_NAME": [
-        "Restricted List"
+        "Watch List"
+      ],
+      "AUTH0_CHECK_RULE": {
+        "ACTION": {
+          "IN": "PENDING_MATCH_STATUS",
+          "NOT_IN": false
+        },
+        "ATTRIBUTE_TYPE": "AUTH0_ROLE",
+        "ATTRIBUTE_VALUES": [
+          "permanent_insider"
+        ]
+      }
+    },
+    {
+      "ACTION": {
+        "IN": "PRECLR_NOT_NEEDED",
+        "NOT_IN": false
+      },
+      "LIST_NAME": [
+        "3 Days List"
+      ],
+      "ATTRIBUTE_TYPE": "RESTRICTION_ALL_USERS",
+      "ATTRIBUTE_VALUE": "No",
+      "ATTRIBUTE_OPERATOR": "NOT_EQUAL_TO"
+    },
+    {
+      "ACTION": {
+        "IN": "PENDING_MATCH_STATUS",
+        "NOT_IN": false
+      },
+      "LIST_NAME": [
+        "No Days List"
+      ]
+    },
+    {
+      "ACTION": {
+        "IN": false,
+        "NOT_IN": "PRECLR_NOT_NEEDED"
+      },
+      "LIST_NAME": [
+        "Restriction List"
       ]
     }
   ],
