@@ -1,0 +1,4 @@
+transaction_id,current_status,proposed_status,rolled_back,status_now
+TXN-MISSED-01,Pending Match,Preclear Not Needed,true,Pending Match
+TXN-MISSED-09,Pending Match,Preclear Not Needed,true,Pending Match
+TXN-MISSED-13,Pending Match,Preclear Not Needed,true,Pending Match
