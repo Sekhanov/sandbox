@@ -15,8 +15,8 @@ Run once per client, in order. Each script uses the files of the previous ones.
 | `02` | SMA | Which of those IDs changed, and which securities carry the other ID. | `security_cid_changes.json` |
 | `03` | Central | The client's rules and status names. | `client_rules.json` |
 | `04` | Client | Affected trades with the correct status. Read-only. | `candidates.json` |
-| `05` | Client | Sets the correct status on every `remediable` trade. | `remediation.json` (only with `--commit`) |
-| `06` | Client | Undoes `05` from `remediation.json`. | result on screen |
+| `05` | Client | Sets the correct status on every `remediable` trade. | `remediation.json` (dry run: `remediation.dry-run.json`) |
+| `06` | Client | Undoes `05` from `remediation.json`. | `rollback.json` (dry run: `rollback.dry-run.json`) |
 
 `05` and `06` roll back unless you add `--commit`.
 
