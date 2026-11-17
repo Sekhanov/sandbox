@@ -50,15 +50,14 @@ Steps in script order (CTE names in brackets):
    - a `NOT_IN` rule that fired only because the restriction was missed.
 
    Rules the employee was skipped for (`AUTH0_FALSE` in `RULE_STATUS`) don't count. Only the first such rule counts, as in the engine; its status is `proposed_status`.
-4. **Result changes** (`affected`): skipped when that rule sets Pending Match and the trade was still Pending Match (no rule fired and the security was not exempt), because the status would be the same.
-5. **Decision** (`reviewed`): `review_reason` lists what a person must check (see Review).
-   - `remediable = true`: no `review_reason` and the status differs from `proposed_status`; `05` fixes it.
-   - `remediable = false`, empty `review_reason`: the status is already correct.
-   - `review_reason` set: a person decides.
+4. **Result changes** (`affected`): skipped when that rule gives the status the restriction check already gave, because the result is the same. That status is the one of the rule that fired, Preclear Not Needed for an exempt security, or else Pending Match.
+5. **Decision** (`reviewed`): `review_reason` lists why `05` must not fix the trade now (see Review).
+   - `remediable = true`: no `review_reason`; `05` fixes it.
+   - `remediable = false`: see `review_reason`.
 
 ## Review
 
-`04` cannot decide these trades. A person checks each reason of the trade and fixes the trade only if every reason says **Fix**.
+Every trade with `remediable = false` has a `review_reason`. A person checks each reason of the trade and fixes the trade only if every reason says **Fix**.
 
 **To fix:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if it changed), then run `05`. Don't rerun `04`: it overwrites the file.
 

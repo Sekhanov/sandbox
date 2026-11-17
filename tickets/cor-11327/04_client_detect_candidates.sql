@@ -15,8 +15,8 @@
 --   current_status       - status now
 --   status_rows          - number of STATUS rows (more than 1: changed after processing)
 --   preclear_id          - linked preclear, if any
---   review_reason        - why a person must decide (empty: safe)
---   remediable           - true: 05 fixes it; false: a person decides (review_reason), or empty review_reason: status already correct
+--   review_reason        - why 05 must not fix it now (empty: safe)
+--   remediable           - true: 05 fixes it; false: see review_reason
 WITH input AS ( -- inputs set by run.js
     SELECT current_setting('missed_restriction.client_rules')::jsonb         AS client_rules,
            current_setting('missed_restriction.restrictions')::jsonb         AS restrictions,
@@ -24,7 +24,8 @@ WITH input AS ( -- inputs set by run.js
            current_setting('missed_restriction.fix_date')::date              AS fix_date),
 status_name AS ( -- client status names used below
     SELECT input.client_rules -> 'trade_status_config' ->> 'MATCH_STATUS'         AS matched,
-           input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_match
+           input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_match,
+           input.client_rules -> 'trade_status_config' ->> 'PRECLR_NOT_NEEDED'    AS preclear_not_needed
     FROM input),
 cid_changes AS ( -- security_cid_changes.json
     SELECT cid_change.*
@@ -34,7 +35,8 @@ cleint_rules AS ( -- client rules in engine order
     SELECT client_rule.n                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
            input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
-           client_rule.rule -> 'ATTRIBUTE_TYPE'                                                    AS employee_filter
+           client_rule.rule -> 'ATTRIBUTE_TYPE'                                                    AS employee_filter,
+           client_rule.rule -> 'ACTION'                                                            AS action
     FROM input, jsonb_array_elements(input.client_rules -> 'restriction_rules') WITH ORDINALITY client_rule(rule, n)),
 trades AS ( -- trades of those securities that the engine checked for restrictions before the fix
     SELECT trade.transaction_id, trade.trade_date::date, trade.security_name,
@@ -94,11 +96,16 @@ would_fire_rules AS ( -- rules whose list has the missed restriction and that wo
         OR missed.rule_status LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
 first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
-affected AS ( -- without trades whose result the missed restriction could not change
+affected AS ( -- without trades where the missed rule gives the status the restriction check already gave (same result)
     SELECT first_would_fire_rule.*
-    FROM first_would_fire_rule, status_name
-    WHERE first_would_fire_rule.first_fired_rule IS NOT NULL OR first_would_fire_rule.proposed_status IS DISTINCT FROM status_name.pending_match
-       OR first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true'),       -- else: the status was still the start status Pending Match, same result
+    FROM input, status_name, first_would_fire_rule
+    LEFT JOIN cleint_rules fired_rule ON fired_rule.rule_index = first_would_fire_rule.first_fired_rule
+    WHERE first_would_fire_rule.proposed_status IS DISTINCT FROM CASE -- status after the restriction check:
+            WHEN fired_rule.rule_index IS NOT NULL -- the action of the rule that fired
+                THEN input.client_rules -> 'trade_status_config' ->> (fired_rule.action ->> CASE
+                         WHEN first_would_fire_rule.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN 'NOT_IN' ELSE 'IN' END)
+            WHEN first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true' THEN status_name.preclear_not_needed -- exempt security
+            ELSE status_name.pending_match END), -- no rule fired: the start status
 state AS ( -- trade state now
     SELECT affected.*, trade_now.*
     FROM affected,
@@ -121,6 +128,6 @@ reviewed AS (
                CASE WHEN state.processed_at < state.merge_date THEN 'processed_before_merge' END), '') AS review_reason
     FROM state, status_name)
 SELECT reviewed.*,
-       reviewed.review_reason IS NULL AND reviewed.current_status IS DISTINCT FROM reviewed.proposed_status AS remediable
+       reviewed.review_reason IS NULL AS remediable
 FROM reviewed
 ORDER BY reviewed.transaction_id;
