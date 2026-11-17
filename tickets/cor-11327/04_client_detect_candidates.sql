@@ -36,7 +36,7 @@ cleint_rules AS ( -- client rules in engine order
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
            input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
            client_rule.rule -> 'ATTRIBUTE_TYPE'                                                    AS employee_filter,
-           client_rule.rule -> 'ACTION'                                                            AS action
+           input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'NOT_IN') AS not_in_status
     FROM input, jsonb_array_elements(input.client_rules -> 'restriction_rules') WITH ORDINALITY client_rule(rule, n)),
 trades AS ( -- trades of those securities that the engine checked for restrictions before the fix
     SELECT trade.transaction_id, trade.trade_date::date, trade.security_name,
@@ -98,12 +98,11 @@ first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
 affected AS ( -- without trades where the missed rule gives the status the restriction check already gave (same result)
     SELECT first_would_fire_rule.*
-    FROM input, status_name, first_would_fire_rule
+    FROM status_name, first_would_fire_rule
     LEFT JOIN cleint_rules fired_rule ON fired_rule.rule_index = first_would_fire_rule.first_fired_rule
     WHERE first_would_fire_rule.proposed_status IS DISTINCT FROM CASE -- status after the restriction check:
-            WHEN fired_rule.rule_index IS NOT NULL -- the action of the rule that fired
-                THEN input.client_rules -> 'trade_status_config' ->> (fired_rule.action ->> CASE
-                         WHEN first_would_fire_rule.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN 'NOT_IN' ELSE 'IN' END)
+            WHEN first_would_fire_rule.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN fired_rule.not_in_status -- NOT_IN rule fired
+            WHEN fired_rule.rule_index IS NOT NULL THEN fired_rule.proposed_status -- IN rule fired
             WHEN first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true' THEN status_name.preclear_not_needed -- exempt security
             ELSE status_name.pending_match END), -- no rule fired: the start status
 state AS ( -- trade state now
