@@ -31,11 +31,11 @@ cid_changes AS ( -- security_cid_changes.json
     FROM input, jsonb_to_recordset(input.security_cid_changes)
              AS cid_change(security_id text, restricted_cid text, security_cid text, merge_date date)),
 cleint_rules AS ( -- client rules in engine order
-    SELECT client_rule.ord                                                                 AS rule_index,
+    SELECT client_rule.n                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
            input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
            client_rule.rule -> 'ATTRIBUTE_TYPE'                                                    AS employee_filter
-    FROM input, jsonb_array_elements(input.client_rules -> 'restriction_rules') WITH ORDINALITY client_rule(rule, ord)),
+    FROM input, jsonb_array_elements(input.client_rules -> 'restriction_rules') WITH ORDINALITY client_rule(rule, n)),
 trades AS ( -- trades of those securities that the engine checked for restrictions before the fix
     SELECT trade.transaction_id, trade.trade_date::date, trade.security_name,
            cid_changes.security_id, cid_changes.security_cid, cid_changes.restricted_cid, cid_changes.merge_date,
@@ -55,7 +55,8 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
             FROM regexp_matches(rule_status.attribute_value, 'SIC_CHECK:(true|false)', 'g') WITH ORDINALITY sic_check(result, n)
             JOIN jsonb_array_elements(input.client_rules -> 'sic_rules') WITH ORDINALITY sic_rule(rule, n) USING (n)
             WHERE input.client_rules -> 'trade_status_config' ? (sic_rule.rule -> 'ACTION' ->> CASE sic_check.result[1] WHEN 'true' THEN 'IN' ELSE 'NOT_IN' END))),
-restr_attr AS ( -- restrictions.json stored on a changed CID, with all their fields, live and deleted (the engine ignores is_active)
+restr_attr AS ( -- one row per field (STATUS, CID, SECURITY_ID, list ID) of each restriction on a changed CID
+               -- from live and deleted rows; inactive rows are kept, because the engine reads them too
     SELECT restr.disc_id,restr.cid,restr.restriction_deleted,
            field_type.attribute_type,attr.attribute_value,attr.created_date
     FROM input, jsonb_to_recordset(input.restrictions) AS restr(disc_id text, cid text, restriction_deleted boolean),
@@ -83,7 +84,7 @@ missed AS ( -- trades with a restriction the engine missed: it was active on the
               AND ((matching_id.attribute_type = 'CID' AND matching_id.attribute_value = trades.security_cid)
                 OR (matching_id.attribute_type = 'SECURITY_ID' AND matching_id.attribute_value = trades.security_id)))),
 would_fire_rules AS ( -- rules whose list has the missed restriction and that would have changed the result
-    SELECT missed.*, list.restriction_list_name, cleint_rules.rule_index, cleint_rules.proposed_status, cleint_rules.employee_filter
+    SELECT missed.*,list.restriction_list_name,cleint_rules.rule_index,cleint_rules.proposed_status,cleint_rules.employee_filter
     FROM missed
     JOIN restr_attr list_id ON list_id.disc_id = missed.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
@@ -97,7 +98,7 @@ affected AS ( -- without trades whose result the missed restriction could not ch
     SELECT first_would_fire_rule.*
     FROM first_would_fire_rule, status_name
     WHERE first_would_fire_rule.first_fired_rule IS NOT NULL OR first_would_fire_rule.proposed_status IS DISTINCT FROM status_name.pending_match
-       OR first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true'), -- else: the status was still the start status Pending Match, same result
+       OR first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true'),       -- else: the status was still the start status Pending Match, same result
 state AS ( -- trade state now
     SELECT affected.*, trade_now.*
     FROM affected,

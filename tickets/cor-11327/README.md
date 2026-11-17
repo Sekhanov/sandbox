@@ -58,19 +58,44 @@ Steps in script order (CTE names in brackets):
 
 ## Review
 
-Check every reason of the trade. Fix it only if every check says "fix".
+`04` cannot decide these trades. A person checks each reason of the trade and fixes the trade only if every reason says **Fix**.
 
-| `review_reason` | Why | Check | Fix when |
-|---|---|---|---|
-| `employee_filter` | The rule counts the restriction only if a restriction field matches a value (`ATTRIBUTE_TYPE`, e.g. the employee's department). | Did the restriction's field match for this trade on `trade_date`? | Yes |
-| `preclear_linked` | The trade is matched to an approved preclear (`preclear_id`) or is Matched. | Must the restriction apply despite the preclear? | Yes |
-| `status_changed_by_user` | Someone changed the status after processing (`status_rows` > 1). | Was it changed without knowing about the restriction? | Yes |
-| `pending_match_action` | The rule sets Pending Match, so preclear matching would decide. | Does an approved preclear match the trade? | No (yes: link the preclear in the app) |
-| `not_in_rule` | An allow-list rule fired wrongly; the correct status comes from the next rules. | Which status do the next rules in `client_rules.json` give? | Always, with that status |
-| `deleted_restriction` | Deleted restriction; no deletion date is stored. | Was it deleted after `trade_date`? (ask the client's compliance) | Yes |
-| `processed_before_merge` | Processed before the ID change, so the engine probably searched by the restricted ID. | Did SMA already have the new ID at processing time? | Yes |
+**To fix:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if it changed), then run `05`. Don't rerun `04`: it overwrites the file.
 
-**To fix a reviewed trade:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if you found another status), then run `05`. Don't rerun `04`: it overwrites the file.
+**`employee_filter`**: the rule uses the restriction only if a restriction field matches a value (`ATTRIBUTE_TYPE` in `client_rules.json`, e.g. the employee's department). `04` does not check this.
+- Why not `04`: the value can come from the employee's data at processing time (e.g. department), which the DB does not keep.
+- Fix: the field matched for this trade.
+- Leave: it did not match, so the rule would not fire.
+
+**`preclear_linked`**: the trade is linked to an approved preclear, or is Matched.
+- Why not `04`: overriding an approved preclear is a compliance decision, not data.
+- Fix: compliance says the restriction overrides the preclear.
+- Leave: the preclear stands.
+
+**`status_changed_by_user`**: someone changed the status by hand after processing.
+- Why not `04`: the reason for the change is known only to the person (maybe in the comment).
+- Fix: the change had another reason; the person did not know about the restriction.
+- Leave: it was a compliance decision.
+
+**`pending_match_action`**: the rule sets Pending Match. The engine would then try to match a preclear; `04` does not.
+- Why not `04`: matching depends on the preclears, their approval window and owner; `04` does not repeat this engine step.
+- Fix (Pending Match): the employee has no approved preclear for this security on `trade_date`.
+- Leave: a preclear exists. Link it in the app instead (the trade becomes Matched).
+
+**`not_in_rule`**: an allow-list rule fired only because the restriction was missed. The status comes from the next rules, so `proposed_status` is empty.
+- Why not `04`: the status depends on every later rule and on preclear matching; `04` checks only the rules with the missed restriction.
+- Fix: go through the next rules in `client_rules.json` and set `proposed_status` to their result.
+- Leave: that result is the current status.
+
+**`deleted_restriction`**: the restriction was deleted, and the deletion date is not stored.
+- Why not `04`: the DB does not store when it was deleted.
+- Fix: the client's compliance says it was deleted after `trade_date`.
+- Leave: it was deleted before.
+
+**`processed_before_merge`**: the trade was processed before the ID change, so the engine probably found the restriction.
+- Why not `04`: SMA keeps only the current ID, not when the security got it, so `04` cannot tell which ID the engine searched by.
+- Fix: the restriction rule did not fire (see `rule_status`).
+- Leave: it fired; the status is correct.
 
 ## Known limits
 
