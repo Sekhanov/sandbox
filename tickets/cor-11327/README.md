@@ -84,7 +84,7 @@ Every trade with `remediable = false` has a `review_reason`. A person checks eac
 
 **To fix:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if it changed), then run `05`. Don't rerun `04`: it overwrites the file.
 
-**`employee_filter`**: the rule uses the restriction only if a restriction field matches a value (`ATTRIBUTE_TYPE` in `client_rules.json`, e.g. the employee's department). `04` does not check this.
+**`attribute_filter`**: the rule uses the restriction only if a restriction field matches a value (`ATTRIBUTE_TYPE` in `client_rules.json`, e.g. the employee's department). `04` does not check this.
 - Why not `04`: the value can come from the employee's data at processing time (e.g. department), which the DB does not keep.
 - Fix: the field matched for this trade.
 - Leave: it did not match, so the rule would not fire.

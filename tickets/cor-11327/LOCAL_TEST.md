@@ -69,7 +69,7 @@ PGSSLMODE=disable npm run 06 -- --commit            # undo 05
 | 05 | `status_changed_by_user` | false |
 | 06 | `preclear_linked` | false |
 | 08 | `processed_before_merge` | false |
-| 16 | `employee_filter` | false |
+| 16 | `attribute_filter` | false |
 | 17, 19 | `pending_match_action` | false |
 | 21 | `not_in_rule` | false |
 | 22, 23 | `deleted_restriction` | false |
