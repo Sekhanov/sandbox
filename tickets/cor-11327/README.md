@@ -80,37 +80,37 @@ Every trade with `remediable = false` has a `review_reason`. A person checks eac
 **To fix:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if it changed), then run `05`. Don't rerun `04`: it overwrites the file.
 
 **`attribute_filter`**: the rule uses the restriction only if a restriction field matches a value (`ATTRIBUTE_TYPE` in `client_rules.json`, e.g. the employee's department). `04` does not check this.
-- Why not `04`: the value can come from the employee's data at processing time (e.g. department), which the DB does not keep.
+- Why not `remediable`: the value can come from the employee's data at processing time (e.g. department), which the DB does not keep.
 - Fix: the field matched for this trade.
 - Leave: it did not match, so the rule would not fire.
 
 **`preclear_linked`**: the trade has a linked preclear (`MATCHING_PRE_CLEAR_ID`), or its status is Matched.
-- Why not `04`: overriding an approved preclear is a compliance decision, not data.
+- Why not `remediable`: overriding an approved preclear is a compliance decision, not data.
 - Fix: compliance says the restriction overrides the preclear.
 - Leave: the preclear stands.
 
 **`status_changed_by_user`**: someone changed the status by hand after processing.
-- Why not `04`: the reason for the change is known only to the person (maybe in the comment).
+- Why not `remediable`: the reason for the change is known only to the person (maybe in the comment).
 - Fix: the change had another reason; the person did not know about the restriction.
 - Leave: it was a compliance decision.
 
 **`pending_match_action`**: the rule sets Pending Match. The engine would then try to match a preclear; `04` does not.
-- Why not `04`: matching depends on the preclears, their approval window and owner; `04` does not repeat this engine step.
+- Why not `remediable`: matching depends on the preclears, their approval window and owner; `04` does not repeat this engine step.
 - Fix (Pending Match): the employee has no approved preclear for this security on `trade_date`.
 - Leave: a preclear exists. Link it in the app instead (the trade becomes Matched).
 
 **`not_in_rule`**: an allow-list rule fired only because the restriction was missed. The status comes from the next rules, so `proposed_status` is empty.
-- Why not `04`: the status depends on every later rule and on preclear matching; `04` checks only the rules with the missed restriction.
+- Why not `remediable`: the status depends on every later rule and on preclear matching; `04` checks only the rules with the missed restriction.
 - Fix: go through the next rules in `client_rules.json` and set `proposed_status` to their result.
 - Leave: that result is the current status.
 
 **`deleted_restriction`**: the restriction was deleted, and the deletion date is not stored.
-- Why not `04`: the DB does not store when it was deleted.
+- Why not `remediable`: the DB does not store when it was deleted.
 - Fix: the client's compliance says it was deleted after `trade_date`.
 - Leave: it was deleted before.
 
 **`processed_before_merge`**: the trade was processed before the CID change (`merge_date`), so the security probably still had `restricted_cid` and the engine found the restriction.
-- Why not `04`: SMA keeps only the security's current CID, not the date it got that CID, so `04` cannot tell which CID the engine searched by.
+- Why not `remediable`: SMA keeps only the security's current CID, not the date it got that CID, so `04` cannot tell which CID the engine searched by.
 - Fix: the restriction rule did not fire (see `rule_status`).
 - Leave: it fired; the status is correct.
 

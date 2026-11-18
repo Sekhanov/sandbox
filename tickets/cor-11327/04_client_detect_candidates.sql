@@ -96,23 +96,23 @@ would_fire_rules AS ( -- rules whose list has the missed restriction and that wo
     WHERE trade_missed_restriction.rule_status NOT LIKE '%RESTRICTION_CHECK_' || client_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
       AND ((client_rules.in_status IS NOT NULL AND (trade_missed_restriction.first_fired_rule_index IS NULL OR trade_missed_restriction.first_fired_rule_index > client_rules.rule_index)) -- IN rule: no rule fired, or it comes before the rule that fired
         OR trade_missed_restriction.rule_status LIKE '%RESTRICTION_CHECK_' || client_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
-first_would_fire_rule AS ( -- the engine stops at the first rule with an action
+first_would_fire_rules AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, would_fire_rule_index, disc_id),
 affected AS ( -- only trades whose status would change: drops trades where the rule that would fire gives the same status the trade got
-    SELECT first_would_fire_rule.*
-    FROM status_name, first_would_fire_rule
-    LEFT JOIN client_rules fired_rule ON fired_rule.rule_index = first_would_fire_rule.first_fired_rule_index
-    WHERE first_would_fire_rule.proposed_status IS DISTINCT FROM CASE -- like <>, but an empty proposed_status (NOT_IN rule) counts as different; status after the restriction check:
-            WHEN first_would_fire_rule.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN fired_rule.not_in_status -- NOT_IN rule fired
+    SELECT first_would_fire_rules.*
+    FROM status_name, first_would_fire_rules
+    LEFT JOIN client_rules fired_rule ON fired_rule.rule_index = first_would_fire_rules.first_fired_rule_index
+    WHERE first_would_fire_rules.proposed_status IS DISTINCT FROM CASE -- like <>, but an empty proposed_status (NOT_IN rule) counts as different; status after the restriction check:
+            WHEN first_would_fire_rules.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN fired_rule.not_in_status -- NOT_IN rule fired
             WHEN fired_rule.rule_index IS NOT NULL THEN fired_rule.in_status -- IN rule fired
-            WHEN first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true' THEN status_name.preclear_not_needed -- exempt security
+            WHEN first_would_fire_rules.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true' THEN status_name.preclear_not_needed -- exempt security
             ELSE status_name.pending_match END), -- no rule fired: the start status
 state AS ( -- trade state now
     SELECT affected.*, trade_now.*
     FROM affected,
          LATERAL (
              SELECT string_agg(trade_field.attribute_value, ';') FILTER (WHERE field_type.attribute_type = 'STATUS' AND trade_field.is_active IS NOT FALSE)                AS current_status,
-                    count(*) FILTER (WHERE field_type.attribute_type = 'STATUS')                                                                               AS status_rows,
+                    count(*) FILTER (WHERE field_type.attribute_type = 'STATUS')                                                                                           AS status_rows,
                     string_agg(trade_field.attribute_value, ';') FILTER (WHERE field_type.attribute_type = 'MATCHING_PRE_CLEAR_ID' AND trade_field.is_active IS NOT FALSE) AS preclear_id
              FROM bk_txn_extra trade_field
              JOIN bk_txn_extra_types field_type USING (extra_type_id)
