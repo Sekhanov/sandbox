@@ -114,13 +114,10 @@ Every trade with `remediable = false` has a `review_reason`. A person checks eac
 - Fix: the restriction rule did not fire (see `rule_status`).
 - Leave: it fired; the status is correct.
 
-## Known limits
+## Notes:
 
 - `04` uses today's rules; there is no history of rule versions.
 - Deleted restrictions always go to review (no deletion date).
-
-## Why `migdb` is read
-
-A deleted restriction may still have been active on the trade date.
-- Before AWS2609, a delete removed it from `disclosures` / `attribute_extra`; the only copy is in `migdb.deleted_*`.
-- Since AWS2609, a delete copies it to `migdb` and sets `is_active = false`, so it is in both places; `01` marks it deleted once.
+- Why `migdb` is read. A deleted restriction may still have been active on the trade date.
+  - Before AWS2609, a delete removed it from `disclosures` / `attribute_extra`; the only copy is in `migdb.deleted_*`.
+  - Since AWS2609, a delete copies it to `migdb` and sets `is_active = false`, so it is in both places; `01` marks it deleted once.
