@@ -84,7 +84,7 @@ Every trade with `remediable = false` has a `review_reason`. A person checks eac
 - Fix: the field matched for this trade.
 - Leave: it did not match, so the rule would not fire.
 
-**`preclear_linked`**: the trade has a linked preclear (`MATCHING_PRE_CLEAR_ID`), or its status is Matched.
+**`preclear_linked`**: the trade has a linked preclear (`MATCHING_PRE_CLEAR_ID`). The engine links one whenever it sets Matched.
 - Why not `remediable`: overriding an approved preclear is a compliance decision, not data.
 - Fix: compliance says the restriction overrides the preclear.
 - Leave: the preclear stands.

@@ -24,8 +24,7 @@ WITH input AS ( -- inputs set by run.js
            current_setting('missed_restriction.security_cid_changes')::jsonb AS security_cid_changes,
            current_setting('missed_restriction.fix_date')::date              AS fix_date),
 status_name AS ( -- client status names used below
-    SELECT input.client_rules -> 'trade_status_config' ->> 'MATCH_STATUS'         AS matched,
-           input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_match,
+    SELECT input.client_rules -> 'trade_status_config' ->> 'PENDING_MATCH_STATUS' AS pending_match,
            input.client_rules -> 'trade_status_config' ->> 'PRECLR_NOT_NEEDED'    AS preclear_not_needed
     FROM input),
 cid_changes AS ( -- security_cid_changes.json
@@ -121,7 +120,7 @@ reviewed AS (
     SELECT state.*,
            NULLIF(concat_ws(',', -- the reasons that apply, comma-separated; none: empty (NULL)
                CASE WHEN state.attribute_filter IS NOT NULL THEN 'attribute_filter' END,
-               CASE WHEN state.preclear_id IS NOT NULL OR state.current_status = status_name.matched THEN 'preclear_linked' END,
+               CASE WHEN state.preclear_id IS NOT NULL THEN 'preclear_linked' END,
                CASE WHEN state.status_rows > 1 THEN 'status_changed_by_user' END,
                CASE WHEN state.proposed_status = status_name.pending_match THEN 'pending_match_action' END,
                CASE WHEN state.proposed_status IS NULL THEN 'not_in_rule' END,
