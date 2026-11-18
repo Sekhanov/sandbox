@@ -34,7 +34,7 @@ cid_changes AS ( -- security_cid_changes.json
 cleint_rules AS ( -- client rules in engine order
     SELECT client_rule.n                                                                 AS rule_index,
            ARRAY(SELECT jsonb_array_elements_text(client_rule.rule -> 'LIST_NAME'))        AS list_patterns,
-           input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS proposed_status,
+           input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'IN') AS in_status,
            client_rule.rule -> 'ATTRIBUTE_TYPE'                                                    AS employee_filter,
            input.client_rules -> 'trade_status_config' ->> (client_rule.rule -> 'ACTION' ->> 'NOT_IN') AS not_in_status
     FROM input, jsonb_array_elements(input.client_rules -> 'restriction_rules') WITH ORDINALITY client_rule(rule, n)),
@@ -86,23 +86,23 @@ trade_missed_restriction AS ( -- trades with a restriction the engine missed: it
               AND ((matching_id.attribute_type = 'CID' AND matching_id.attribute_value = trades.security_cid)
                 OR (matching_id.attribute_type = 'SECURITY_ID' AND matching_id.attribute_value = trades.security_id)))),
 would_fire_rules AS ( -- rules whose list has the missed restriction and that would have changed the result
-    SELECT trade_missed_restriction.*,list.restriction_list_name, cleint_rules.rule_index, cleint_rules.proposed_status, cleint_rules.employee_filter
+    SELECT trade_missed_restriction.*,list.restriction_list_name, cleint_rules.rule_index, cleint_rules.in_status AS proposed_status, cleint_rules.employee_filter
     FROM trade_missed_restriction
     JOIN restr_attr list_id ON list_id.disc_id = trade_missed_restriction.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
     JOIN cleint_rules ON list.restriction_list_name LIKE ANY (cleint_rules.list_patterns)
     WHERE trade_missed_restriction.rule_status NOT LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
-      AND ((cleint_rules.proposed_status IS NOT NULL AND coalesce(trade_missed_restriction.first_fired_rule_index > cleint_rules.rule_index, true)) -- IN rule would have fired first
+      AND ((cleint_rules.in_status IS NOT NULL AND coalesce(trade_missed_restriction.first_fired_rule_index > cleint_rules.rule_index, true)) -- IN rule would have fired first
         OR trade_missed_restriction.rule_status LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
 first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
-affected AS ( -- without trades where the missed rule gives the status the restriction check already gave (same result)
+affected AS ( -- only trades whose status would change: drops trades where the rule that would fire gives the same status the trade got
     SELECT first_would_fire_rule.*
     FROM status_name, first_would_fire_rule
     LEFT JOIN cleint_rules fired_rule ON fired_rule.rule_index = first_would_fire_rule.first_fired_rule_index
     WHERE first_would_fire_rule.proposed_status IS DISTINCT FROM CASE -- status after the restriction check:
             WHEN first_would_fire_rule.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN fired_rule.not_in_status -- NOT_IN rule fired
-            WHEN fired_rule.rule_index IS NOT NULL THEN fired_rule.proposed_status -- IN rule fired
+            WHEN fired_rule.rule_index IS NOT NULL THEN fired_rule.in_status -- IN rule fired
             WHEN first_would_fire_rule.rule_status ~ '(PRECLR_NOTNEEDED|PRECLEAR_NOT_NEEDED)_[A-Z_]+:true' THEN status_name.preclear_not_needed -- exempt security
             ELSE status_name.pending_match END), -- no rule fired: the start status
 state AS ( -- trade state now
