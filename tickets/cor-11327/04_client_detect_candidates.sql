@@ -7,7 +7,7 @@
 --   security_id, security_cid, restricted_cid, merge_date - from 02
 --   rule_status          - engine result text (RULE_STATUS)
 --   processed_at         - when the engine wrote it
---   first_fired_rule     - first rule that fired then (empty: none)
+--   first_fired_rule_index - first rule that fired then (empty: none)
 --   disc_id, restriction_deleted, restriction_list_name - the missed restriction
 --   rule_index           - first rule that would have changed the result
 --   proposed_status      - status that rule sets (empty: NOT_IN rule)
@@ -43,7 +43,7 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
            cid_changes.security_id, cid_changes.security_cid, cid_changes.restricted_cid, cid_changes.merge_date,
            rule_status.attribute_value AS rule_status,
            rule_status.modified_date AS processed_at, -- created_date is the trade date
-           substring(rule_status.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule
+           substring(rule_status.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule_index
     FROM input, cid_changes
     JOIN bk_txn_extra security_id ON security_id.attribute_value = cid_changes.security_id AND security_id.is_active IS NOT FALSE
         AND security_id.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
@@ -92,14 +92,14 @@ would_fire_rules AS ( -- rules whose list has the missed restriction and that wo
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
     JOIN cleint_rules ON list.restriction_list_name LIKE ANY (cleint_rules.list_patterns)
     WHERE trade_missed_restriction.rule_status NOT LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
-      AND ((cleint_rules.proposed_status IS NOT NULL AND coalesce(trade_missed_restriction.first_fired_rule > cleint_rules.rule_index, true)) -- IN rule would have fired first
+      AND ((cleint_rules.proposed_status IS NOT NULL AND coalesce(trade_missed_restriction.first_fired_rule_index > cleint_rules.rule_index, true)) -- IN rule would have fired first
         OR trade_missed_restriction.rule_status LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
 first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
 affected AS ( -- without trades where the missed rule gives the status the restriction check already gave (same result)
     SELECT first_would_fire_rule.*
     FROM status_name, first_would_fire_rule
-    LEFT JOIN cleint_rules fired_rule ON fired_rule.rule_index = first_would_fire_rule.first_fired_rule
+    LEFT JOIN cleint_rules fired_rule ON fired_rule.rule_index = first_would_fire_rule.first_fired_rule_index
     WHERE first_would_fire_rule.proposed_status IS DISTINCT FROM CASE -- status after the restriction check:
             WHEN first_would_fire_rule.rule_status LIKE '%RESTRICTION_CHECK_' || fired_rule.rule_index || ': true (Not on%' THEN fired_rule.not_in_status -- NOT_IN rule fired
             WHEN fired_rule.rule_index IS NOT NULL THEN fired_rule.proposed_status -- IN rule fired
