@@ -73,6 +73,36 @@ Examples (seed trades):
 - `NOT_IN` rule 5 fired, missed restriction on its list → counts, `not_in_rule` (trade 21).
 - Rule 5 gave Preclear Not Needed, missed rule 1 gives the same → dropped in `affected` (trade 07).
 
+## How `05` and `06` change data
+
+A trade's status and its comment (the note the user sees next to the status in the app) are rows in `bk_txn_extra`: `attribute_type` STATUS or COMMENT.
+
+`05` changes the status the same way the app does when a user changes it (`ExceptionsRepository.bulkUpdateExceptionStatus`):
+1. The active STATUS row and the active COMMENT rows become inactive (kept as history).
+2. A new STATUS row with `proposed_status` and a new COMMENT row with "Status re-evaluated: …" are added.
+
+Example: a trade with `current_status` Pending Match, `proposed_status` Preclear Not Needed and one earlier comment ("Checked by compliance", any text).
+
+Before `05`:
+
+| `attribute_type` | `attribute_value` | `is_active` |
+|---|---|---|
+| STATUS | Pending Match | true |
+| COMMENT | Checked by compliance | true |
+
+After `05`:
+
+| `attribute_type` | `attribute_value` | `is_active` | Changed by |
+|---|---|---|---|
+| STATUS | Pending Match | false | step 1 |
+| COMMENT | Checked by compliance | false | step 1 |
+| STATUS | Preclear Not Needed | true | step 2 |
+| COMMENT | Status re-evaluated: restriction on a merged FactSet entity ID was not applied at processing time | true | step 2 |
+
+- `05` skips a trade whose active status is no longer `current_status` from `04` (someone changed it since): `applied = false`.
+- `remediation.json` keeps the IDs of the rows made inactive and added.
+- `06` uses them: the old rows become active again, the added rows are deleted. It skips a trade whose status or comment changed after `05`.
+
 ## Review
 
 Every trade with `remediable = false` has a `review_reason`. A person checks each reason of the trade and fixes the trade only if every reason says **Fix**.

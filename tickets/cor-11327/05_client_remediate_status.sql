@@ -1,6 +1,7 @@
--- Client DB. Input: candidates.json (04). Output: remediation.json (for 06, written only with --commit). Fixes the rows with remediable = true.
--- Sets the new status as the app's status change does (ExceptionsRepository.bulkUpdateExceptionStatus):
--- active STATUS and COMMENT rows inactive, new STATUS + COMMENT rows. Dry run unless --commit.
+-- Client DB. Input: candidates.json (04). Output: remediation.json (for 06; dry run: remediation.dry-run.json). Fixes the rows with remediable = true.
+-- Changes the status the same way the app does (ExceptionsRepository.bulkUpdateExceptionStatus):
+-- the old STATUS and COMMENT rows become inactive (kept as history), a new STATUS row and a new COMMENT row are added.
+-- Skips a trade whose status is no longer current_status from 04. Dry run unless --commit.
 -- Result columns:
 --   transaction_id  - the trade
 --   current_status  - status found by 04
