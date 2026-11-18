@@ -68,7 +68,7 @@ restr_attr AS ( -- one row per field (STATUS, CID, SECURITY_ID, list ID) of each
     JOIN attribute_extra_types field_type USING (attribute_extra_type_id)
     WHERE attr.attribute_id = restr.disc_id
       AND restr.cid IN (SELECT restricted_cid FROM cid_changes)),
-missed AS ( -- trades with a restriction the engine missed: it was active on the trade date, but stored on the other CID
+trade_missed_restriction AS ( -- trades with a restriction the engine missed: it was active on the trade date, but stored on the other CID
             -- one row per Active status row, so a pair can repeat (re-activated, soft-deleted); first_would_fire_rule keeps one per trade
     SELECT trades.*, active_status.disc_id, active_status.restriction_deleted
     FROM trades
@@ -86,14 +86,14 @@ missed AS ( -- trades with a restriction the engine missed: it was active on the
               AND ((matching_id.attribute_type = 'CID' AND matching_id.attribute_value = trades.security_cid)
                 OR (matching_id.attribute_type = 'SECURITY_ID' AND matching_id.attribute_value = trades.security_id)))),
 would_fire_rules AS ( -- rules whose list has the missed restriction and that would have changed the result
-    SELECT missed.*,list.restriction_list_name,cleint_rules.rule_index,cleint_rules.proposed_status,cleint_rules.employee_filter
-    FROM missed
-    JOIN restr_attr list_id ON list_id.disc_id = missed.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
+    SELECT trade_missed_restriction.*,list.restriction_list_name, cleint_rules.rule_index, cleint_rules.proposed_status, cleint_rules.employee_filter
+    FROM trade_missed_restriction
+    JOIN restr_attr list_id ON list_id.disc_id = trade_missed_restriction.disc_id AND list_id.attribute_type = 'RESTRICTION_LIST_ID'
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
     JOIN cleint_rules ON list.restriction_list_name LIKE ANY (cleint_rules.list_patterns)
-    WHERE missed.rule_status NOT LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
-      AND ((cleint_rules.proposed_status IS NOT NULL AND coalesce(missed.first_fired_rule > cleint_rules.rule_index, true)) -- IN rule would have fired first
-        OR missed.rule_status LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
+    WHERE trade_missed_restriction.rule_status NOT LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
+      AND ((cleint_rules.proposed_status IS NOT NULL AND coalesce(trade_missed_restriction.first_fired_rule > cleint_rules.rule_index, true)) -- IN rule would have fired first
+        OR trade_missed_restriction.rule_status LIKE '%RESTRICTION_CHECK_' || cleint_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
 first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, rule_index, disc_id),
 affected AS ( -- without trades where the missed rule gives the status the restriction check already gave (same result)

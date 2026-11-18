@@ -47,7 +47,7 @@ Output: JSON in `out/missed_restriction/`, CSV of every step in `out/steps/` (`-
 Steps in script order (CTE names in brackets):
 
 1. **Trades** (`trades`): trades of the securities from `02` that the engine checked for restrictions (`RESTRICTION_CHECK_` in `RULE_STATUS`) before `--fix-date`. Skipped: trades whose final status a SIC rule set, because it replaces any restriction status.
-2. **Missed restriction** (`missed`): a restriction (live or deleted) on `restricted_cid`, the CID from `02` that is not the security's current CID, that
+2. **Missed restriction** (`trade_missed_restriction`): a restriction (live or deleted) on `restricted_cid`, the CID from `02` that is not the security's current CID, that
    - was active on the trade date: an `Active` status by the end of that day, not `Cleared`/`Inactive` before it;
    - the engine could not find: at processing time it had no `CID` row equal to `security_cid` and no `SECURITY_ID` row equal to the trade's security ID.
 3. **Rule that would fire** (`would_fire_rules`, `first_would_fire_rule`): a client rule whose `LIST_NAME` matches the restriction's list and that would have changed the result:
