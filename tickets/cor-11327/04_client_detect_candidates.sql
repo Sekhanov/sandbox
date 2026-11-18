@@ -8,7 +8,7 @@
 --   security_id, security_cid, restricted_cid, merge_date - from 02
 --   rule_status          - engine result text (RULE_STATUS)
 --   processed_at         - when the engine wrote it
---   first_fired_rule_index - first rule that fired then (empty: none)
+--   first_fired_rule_index - first rule that fired then (NULL: no rule fired)
 --   disc_id, restriction_deleted, restriction_list_name - the missed restriction
 --   would_fire_rule_index - first rule that would have changed the result
 --   proposed_status      - status that rule sets (empty: NOT_IN rule)
@@ -44,7 +44,7 @@ trades AS ( -- trades of those securities that the engine checked for restrictio
            cid_changes.security_id, cid_changes.security_cid, cid_changes.restricted_cid, cid_changes.merge_date,
            rule_status_row.attribute_value AS rule_status,
            rule_status_row.modified_date AS processed_at, -- created_date is the trade date
-           substring(rule_status_row.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule_index -- number of the first check that is true (empty: none)
+           substring(rule_status_row.attribute_value FROM 'RESTRICTION_CHECK_(\d+): true')::int AS first_fired_rule_index -- number of the first rule that fired (NULL: no rule fired, substring found no match)
     FROM input, cid_changes
     JOIN bk_txn_extra security_id_row ON security_id_row.attribute_value = cid_changes.security_id AND security_id_row.is_active IS NOT FALSE
         AND security_id_row.extra_type_id IN (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'SECURITY_ID')
