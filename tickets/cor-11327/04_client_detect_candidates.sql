@@ -92,7 +92,7 @@ would_fire_rules AS ( -- rules whose list has the missed restriction and that wo
     JOIN restriction_lists list ON list.restriction_list_id::text = list_id.attribute_value
     JOIN client_rules ON list.restriction_list_name LIKE ANY (client_rules.list_patterns)
     WHERE trade_missed_restriction.rule_status NOT LIKE '%RESTRICTION_CHECK_' || client_rules.rule_index || ': false (AUTH0_FALSE)%' -- the rule does not apply to this employee (AUTH0_CHECK_RULE failed), so it could not fire
-      AND ((client_rules.in_status IS NOT NULL AND coalesce(trade_missed_restriction.first_fired_rule_index > client_rules.rule_index, true)) -- IN rule would have fired first
+      AND ((client_rules.in_status IS NOT NULL AND (trade_missed_restriction.first_fired_rule_index IS NULL OR trade_missed_restriction.first_fired_rule_index > client_rules.rule_index)) -- IN rule: no rule fired, or it comes before the rule that fired
         OR trade_missed_restriction.rule_status LIKE '%RESTRICTION_CHECK_' || client_rules.rule_index || ': true (Not on%')), -- NOT_IN rule fired wrongly
 first_would_fire_rule AS ( -- the engine stops at the first rule with an action
     SELECT DISTINCT ON (transaction_id) * FROM would_fire_rules ORDER BY transaction_id, would_fire_rule_index, disc_id),
