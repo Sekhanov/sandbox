@@ -1,6 +1,6 @@
 # Local test with seed data
 
-Tests scripts `00`–`06` on a local client DB with known cases. SMA is DEV (`02` reads real ID changes there).
+Tests scripts `00`–`06` on a local client DB with known cases. SMA is DEV (`02` reads real CID changes there). Terms (CID, security ID, CID change): see `README.md`.
 
 ## Seed data
 
@@ -9,11 +9,11 @@ In `compliance-rules-engine/lambdas/rules-engine-3.0/src/seed`, client `pdl4`:
 | File | What |
 |---|---|
 | `central/configs/clients.ts`, `central/configs/tradeConfigs.ts` (`missedRestriction`) | client `pdl4` and its rules |
-| `client/data/missedRestriction.ts` | restrictions on old entity IDs and 23 trades; the comment on each trade says what `04` must return |
+| `client/data/missedRestriction.ts` | restrictions on old CIDs and 23 trades; the comment on each trade says what `04` must return |
 | `client/data-seeders/seedMissedRestriction.ts` | inserts them (deleted restrictions also into `migdb`) |
 | `sql/migdb.sql` | `migdb.deleted_disclosures`, `migdb.deleted_attribute_extra` |
 
-Securities and IDs are real SMA DEV data, picked with `seed_sma_dev_securities.sql`.
+Securities, their security IDs and CIDs are real SMA DEV data, picked with `seed_sma_dev_securities.sql`.
 
 ## 1. Seed
 
@@ -39,20 +39,20 @@ CLIENT_DB_USERNAME=postgres
 CLIENT_DB_PASSWORD=postgres
 ```
 
-Local Postgres has no SSL: run the local scripts with `PGSSLMODE=disable`.
+Keep `RDS_*` on SMA DEV and `PGSSLMODE=no-verify` in `.env`: `00` and `02` need SSL. Local Postgres has no SSL, so the commands for the local DBs set `PGSSLMODE=disable` (a variable set in the shell wins over `.env`).
 
 ## 3. Run
 
 ```zsh
-cd {some_path}./cor-11327/app
-npm run 00
-npm run 01
-npm run 02
-npm run 03 -- --client pdl4
-npm run 04 -- --fix-date 2026-10-14
-npm run 05                 # dry run
-npm run 05 -- --commit
-npm run 06 -- --commit     # undo 05
+cd <path>/cor-11327/app
+npm run 00                                          # SMA DEV
+PGSSLMODE=disable npm run 01
+npm run 02                                          # SMA DEV
+PGSSLMODE=disable npm run 03 -- --client pdl4       # client id, not the DB name
+PGSSLMODE=disable npm run 04 -- --fix-date 2026-10-14
+PGSSLMODE=disable npm run 05                        # dry run
+PGSSLMODE=disable npm run 05 -- --commit
+PGSSLMODE=disable npm run 06 -- --commit            # undo 05
 ```
 
 `05 --commit` stops if `remediation.json` exists: move it away before a new run. To start over, run `npm run db:seed` again.

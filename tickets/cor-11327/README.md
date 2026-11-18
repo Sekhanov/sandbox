@@ -1,6 +1,11 @@
-# COR-11327: trades processed without a restriction on a merged FactSet ID
+# COR-11327: trades processed without a restriction on a merged CID
 
-**Problem.** A client restricts ACME under ID `A1`. FactSet then changes ACME's ID to `B2`. Before the fix (COR-11307, Prod 2610, 2026-10-14) the engine searched only by `B2`, missed the restriction and gave the trade a wrong status. These scripts find such trades and correct their status.
+**Terms.**
+- **CID**: FactSet entity ID of a company (e.g. `0HTL3M-E`). A restriction stores it in its `CID` field.
+- **Security ID**: FactSet security ID (`fsym_id`, e.g. `JL6P5B-L`). Trades and restrictions store it in their `SECURITY_ID` field.
+- **CID change**: FactSet merges an old CID into a new CID (SMA `sym_merged_entity_id`). The company's securities then have the new CID.
+
+**Problem.** A client restricts ACME under CID `A1`. FactSet then merges `A1` into CID `B2`, so ACME's securities now have CID `B2`. Before the fix (COR-11307, Prod 2610, 2026-10-14) the engine searched restrictions only by the security's current CID `B2` and its security ID, missed the restriction on `A1` and gave the trade a wrong status. These scripts find such trades and correct their status.
 
 Status: draft, not run on production yet.
 
@@ -10,15 +15,15 @@ Run once per client, in order. Each script uses the files of the previous ones.
 
 | Step | DB | Does | Makes |
 |---|---|---|---|
-| `00` | SMA | Safety check: companies whose ID changed more than once. Must be 0. | count on screen |
-| `01` | Client | All restrictions with their company IDs, including edited and deleted ones. | `restrictions.json` |
-| `02` | SMA | Which of those IDs changed, and which securities carry the other ID. | `security_cid_changes.json` |
+| `00` | SMA | Safety check: companies whose CID changed more than once. Must be 0. | count on screen |
+| `01` | Client | All restrictions with their CIDs, including edited and deleted ones. | `restrictions.json` |
+| `02` | SMA | Which of the CIDs from 01 changed, and which securities now have a different CID (`restricted_cid`: CID on the restriction; `security_cid`: the security's current CID). | `security_cid_changes.json` |
 | `03` | Central | The client's rules and status names. | `client_rules.json` |
-| `04` | Client | Affected trades with the correct status. Read-only. | `candidates.json` |
+| `04` | Client | Affected trades with the correct status.| `candidates.json` |
 | `05` | Client | Sets the correct status on every `remediable` trade. | `remediation.json` (dry run: `remediation.dry-run.json`) |
 | `06` | Client | Undoes `05` from `remediation.json`. | `rollback.json` (dry run: `rollback.dry-run.json`) |
 
-`05` and `06` roll back unless you add `--commit`.
+`05` and `06` roll back unless you add `--commit`. `05 --commit` stops if `remediation.json` exists, because `06` needs that file to undo an earlier commit.
 
 ## Run
 
@@ -29,9 +34,9 @@ umask 077                                   # output holds employee trade data
 npm run 00
 npm run 01
 npm run 02
-npm run 03 -- --client ACME
+npm run 03 -- --client ACME                 # client id (clients_v2.id), not the DB name
 npm run 04 -- --fix-date 2026-10-14         # fix deploy date in the region
-npm run 05 -- --commit                      # without --commit: dry run
+npm run 05 -- --commit                      # without --commit: dry run; commit under the CNG, then ask for the PERSONAL_TRADE cache refresh
 npm run 06 -- --commit                      # only to undo 05
 ```
 
@@ -42,9 +47,9 @@ Output: JSON in `out/missed_restriction/`, CSV of every step in `out/steps/` (`-
 Steps in script order (CTE names in brackets):
 
 1. **Trades** (`trades`): trades of the securities from `02` that the engine checked for restrictions (`RESTRICTION_CHECK_` in `RULE_STATUS`) before `--fix-date`. Skipped: trades whose final status a SIC rule set, because it replaces any restriction status.
-2. **Missed restriction** (`missed`): a restriction on the other ID (live or deleted) that
+2. **Missed restriction** (`missed`): a restriction (live or deleted) on `restricted_cid`, the CID from `02` that is not the security's current CID, that
    - was active on the trade date: an `Active` status by the end of that day, not `Cleared`/`Inactive` before it;
-   - the engine could not find: at processing time it had no `CID` / `SECURITY_ID` row equal to the IDs the engine searched by.
+   - the engine could not find: at processing time it had no `CID` row equal to `security_cid` and no `SECURITY_ID` row equal to the trade's security ID.
 3. **Rule that would fire** (`would_fire_rules`, `first_would_fire_rule`): a client rule whose `LIST_NAME` matches the restriction's list and that would have changed the result:
    - an `IN` rule before the rule that fired (or no rule fired), or
    - a `NOT_IN` rule that fired only because the restriction was missed.
@@ -66,7 +71,7 @@ Every trade with `remediable = false` has a `review_reason`. A person checks eac
 - Fix: the field matched for this trade.
 - Leave: it did not match, so the rule would not fire.
 
-**`preclear_linked`**: the trade is linked to an approved preclear, or is Matched.
+**`preclear_linked`**: the trade has a linked preclear (`MATCHING_PRE_CLEAR_ID`), or its status is Matched.
 - Why not `04`: overriding an approved preclear is a compliance decision, not data.
 - Fix: compliance says the restriction overrides the preclear.
 - Leave: the preclear stands.
@@ -91,8 +96,8 @@ Every trade with `remediable = false` has a `review_reason`. A person checks eac
 - Fix: the client's compliance says it was deleted after `trade_date`.
 - Leave: it was deleted before.
 
-**`processed_before_merge`**: the trade was processed before the ID change, so the engine probably found the restriction.
-- Why not `04`: SMA keeps only the current ID, not when the security got it, so `04` cannot tell which ID the engine searched by.
+**`processed_before_merge`**: the trade was processed before the CID change (`merge_date`), so the security probably still had `restricted_cid` and the engine found the restriction.
+- Why not `04`: SMA keeps only the security's current CID, not the date it got that CID, so `04` cannot tell which CID the engine searched by.
 - Fix: the restriction rule did not fire (see `rule_status`).
 - Leave: it fired; the status is correct.
 
