@@ -44,39 +44,34 @@ Output: JSON in `out/missed_restriction/`, CSV of every step in `out/steps/` (`-
 
 ## How `04` decides
 
-### How the engine applies restriction rules
+**Engine rules.** The engine checks the client's restriction rules in order. A rule **fires** when its condition is true; the engine then sets the rule's status and stops.
+- `IN` rule fires when the security **is** on its list; `NOT_IN` rule when it is **not**.
+- Each check is written in `RULE_STATUS`: `RESTRICTION_CHECK_1: true (On Allow List)` fired, `false (Not on Allow List)` did not fire, `false (AUTH0_FALSE)` skipped (the rule is not for this employee).
 
-- A rule has a condition and a status:
-  - `IN` rule: the security **is** on the list → status (e.g. on Allow List → Preclear Not Needed);
-  - `NOT_IN` rule: the security is **not** on the list → status (e.g. not on Restriction List → Preclear Not Needed).
-- A rule **fires** when its condition is true: the engine sets its status and stops. Later rules are not checked.
-- The engine checks the rules in order and writes each result in `RULE_STATUS`:
-  - `RESTRICTION_CHECK_1: true (On Allow List)`: rule 1 fired;
-  - `RESTRICTION_CHECK_1: false (Not on Allow List)`: did not fire, the engine went on to rule 2;
-  - `RESTRICTION_CHECK_2: false (AUTH0_FALSE)`: skipped; the rule is not for this employee (e.g. needs a role they don't have), so the list was not checked.
+**CTEs in script order.** `status_name`, `cid_changes`, `client_rules` only read the input files.
 
-Steps in script order (CTE names in brackets):
+1. `trades`: trades of the securities from `02`, processed before `--fix-date`, with a restriction check in `RULE_STATUS`. Without trades whose status a SIC rule set (it replaces the restriction status).
+2. `restriction_field`: the fields (STATUS, CID, SECURITY_ID, list) of the restrictions from `01`, live and deleted.
+3. `trade_missed_restriction`: trade + restriction on `restricted_cid` that
+   - was active on the trade date, and
+   - the engine could not find: at processing time it had no `CID` = `security_cid` and no `SECURITY_ID` = the trade's security ID.
+4. `would_fire_rules`: rules for the restriction's list that would have changed the result:
+   - an `IN` rule before the rule that fired, or any `IN` rule if none fired;
+   - a `NOT_IN` rule that fired (`true (Not on …)`), because the security was in fact on the list.
 
-1. **Trades** (`trades`): trades of the securities from `02` that the engine checked for restrictions (`RESTRICTION_CHECK_` in `RULE_STATUS`) before `--fix-date`. Skipped: trades whose final status a SIC rule set, because it replaces any restriction status.
-2. **Missed restriction** (`trade_missed_restriction`): a restriction (live or deleted) on `restricted_cid`, the CID from `02` that is not the security's current CID, that
-   - was active on the trade date: an `Active` status by the end of that day, not `Cleared`/`Inactive` before it;
-   - the engine could not find: at processing time it had no `CID` row equal to `security_cid` and no `SECURITY_ID` row equal to the trade's security ID.
-3. **Rule that would fire** (`would_fire_rules`, `first_would_fire_rule`): a client rule whose `LIST_NAME` matches the restriction's list and that would have changed the result:
-   - an `IN` rule before the rule that fired (or no rule fired), or
-   - a `NOT_IN` rule that fired only because the restriction was missed.
+   Not a rule skipped for the employee (`AUTH0_FALSE`).
+5. `first_would_fire_rule`: per trade, the rule with the lowest number, as the engine stops at the first. Its status is `proposed_status` (empty for a `NOT_IN` rule).
+6. `affected`: without trades where `proposed_status` is the status the trade already got.
+7. `state`: the trade now: `current_status`, number of status rows, linked preclear.
+8. `reviewed`: `review_reason` (see Review); `remediable = true` when it is empty.
 
-   Rules the employee was skipped for (`AUTH0_FALSE` in `RULE_STATUS`) don't count. Only the first such rule counts, as in the engine; its status is `proposed_status`.
-
-   Examples (seed trades, see `LOCAL_TEST.md`):
-   - The engine stopped at rule 5; the missed restriction is for rule 4. Rule 4 comes first, so it would have fired: counts.
-   - The engine stopped at rule 1; the missed restriction is for rule 4. The engine stops at rule 1 anyway: doesn't count.
-   - No rule fired; the missed restriction is for rule 1. Rule 1 would have fired: counts.
-   - The missed restriction is for rule 2, but `RULE_STATUS` has `RESTRICTION_CHECK_2: false (AUTH0_FALSE)`. Rule 2 is not for this employee, so it would not fire even with the restriction: doesn't count.
-   - Rule 5 (`NOT_IN` Restriction List) fired: `RESTRICTION_CHECK_5: true (Not on Restriction List)`. The missed restriction is on the Restriction List, so rule 5 would not have fired: counts (`not_in_rule`).
-4. **Result changes** (`affected`): skipped when that rule gives the status the restriction check already gave, because the result is the same. That status is the one of the rule that fired, Preclear Not Needed for an exempt security, or else Pending Match.
-5. **Decision** (`reviewed`): `review_reason` lists why `05` must not fix the trade now (see Review).
-   - `remediable = true`: no `review_reason`; `05` fixes it.
-   - `remediable = false`: see `review_reason`.
+Examples (seed trades):
+- Stopped at rule 5, missed restriction for rule 4: rule 4 comes first → counts (trade 17).
+- Stopped at rule 1, missed restriction for rule 4: the engine stops at rule 1 anyway → doesn't count (trade 20).
+- No rule fired, missed restriction for rule 1 → counts (trade 01).
+- Missed restriction for rule 2, `RESTRICTION_CHECK_2: false (AUTH0_FALSE)` → doesn't count (trade 15).
+- `NOT_IN` rule 5 fired, missed restriction on its list → counts, `not_in_rule` (trade 21).
+- Rule 5 gave Preclear Not Needed, missed rule 1 gives the same → dropped in `affected` (trade 07).
 
 ## Review
 
