@@ -168,78 +168,110 @@ Note: a broker with no `TRN` file at all is not in the result, so its absence is
 
 ## 3. Message 2: trades not delivered yet
 
-Query: `pendingTradesQuery` in `tasks/tradeAlerts/tradeAlertsQuery.ts`. It runs once per client of the current stage.
+Query: `pendingTradesQuery` in `tasks/tradeAlerts/tradeAlertsQuery.ts`.
+- Runs once in the central DB, for all clients of the current stage (`NODE_ENV`) with `tasks_config.tradeProcess.enabled = true`.
+- Each undelivered trade gets **at most one** category; the first matching rule wins.
 
 ```sql
 /*
   PURPOSE:
-  For one client, count trades that have not reached the client yet,
-  plus recent ACEX / RNR trades and rows with missing dates.
+  For each client, sort undelivered trades (processed != 'YES') into categories.
 
-  Placeholders, filled per client:
-    ${tradeStatus}     the client's "ready" condition, from tasks_config.tradeProcess.tradeStatus
-                       (default when tradeProcess is missing: status = 'TRADE')
-    ${dateCondition}   AND DATE(transaction_date) >= '<tasks_config.tradeProcess.transactionDate>'
-                       (empty when transactionDate is not set)
-    ${stuckSinceDays}  STUCK_TRADE_DAYS env var, default 2
+  Parameters:
+    :stage               NODE_ENV
+    :stuckTradeDays      STUCK_TRADE_DAYS env var, default 2 (min 1; blank = default)
+    :stuckExceptionDays  STUCK_EXCEPTION_DAYS env var, default 7 (min 1; blank = default)
 */
-SELECT LOWER(pdl_client_code) AS client_code,
-
-       -- Staged: ready, not delivered yet
-       COUNT(CASE WHEN processed != 'YES' AND ${tradeStatus} ${dateCondition} THEN 1 END) AS trade_status_count,
-
-       -- Stuck: Staged, and created before midnight N days ago
-       COUNT(CASE WHEN processed != 'YES' AND ${tradeStatus} ${dateCondition}
-                   AND create_date < (CURRENT_DATE - INTERVAL '${stuckSinceDays} day') THEN 1 END) AS stuck_trade_count,
-
-       -- Pending: not matched to a security yet (includes trades waiting on an exception)
-       COUNT(CASE WHEN processed != 'YES' AND status = 'PENDING' ${dateCondition} THEN 1 END) AS pending_status_count,
-
-       -- ACEX (unknown account) / RNR (not a real trade): created in the last 24h, processed or not
-       COUNT(CASE WHEN status LIKE '%ACEX%' AND create_date >= NOW() - INTERVAL '1 day' THEN 1 END) AS acex_count,
-       COUNT(CASE WHEN status LIKE '%RNR%'  AND create_date >= NOW() - INTERVAL '1 day' THEN 1 END) AS rnr_count,
-
-       -- Bad data: missing dates, any row of the client, processed or not
-       COUNT(CASE WHEN transaction_date IS NULL THEN 1 END) AS null_txn_date_count,
-       COUNT(CASE WHEN create_date IS NULL THEN 1 END) AS null_create_date_count
-
-FROM brokerdb.trade_data
-WHERE LOWER(pdl_client_code) = LOWER(:clientId)
-  -- Read only rows that at least one counter above can use
-  AND (
-    (processed != 'YES' AND (${tradeStatus} OR status = 'PENDING') ${dateCondition})
-    OR
-    ((status LIKE '%ACEX%' OR status LIKE '%RNR%') AND create_date >= NOW() - INTERVAL '1 day')
-    OR (transaction_date IS NULL OR create_date IS NULL)
-  )
--- One row per client. A client with no matching rows is missing from the table.
-GROUP BY LOWER(pdl_client_code);
+WITH trades AS (
+    SELECT LOWER(td.pdl_client_code) AS client_code,
+           td.status,
+           -- Old: created more than N days ago (rolling, not midnight), or no create date
+           (td.create_date IS NULL OR td.create_date < NOW() - make_interval(days => :stuckTradeDays)) AS is_old,
+           -- Oldest open TRADE exception for this trade (NULL = no open exception).
+           -- Exceptions are bk_txn_extra rows of transaction 'XJ69' || trade_id:
+           --   EXCEPTION_TYPE = 'TRADE', and STATUS is one of the open statuses.
+           -- An open exception without a date gets '-infinity', so it counts as stuck.
+           (SELECT MIN(COALESCE(exc_type.created_date, '-infinity'::timestamp))
+              FROM bk_txn_extra exc_type
+              JOIN bk_txn_extra exc_status
+                ON exc_status.transaction_id = exc_type.transaction_id
+               AND exc_status.is_active
+               AND exc_status.extra_type_id = (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'STATUS')
+               AND exc_status.attribute_value IN ('New', 'Open', 'Reviewed', 'Awaiting Match', 'Failed')
+             WHERE exc_type.transaction_id = 'XJ69' || td.trade_id
+               AND exc_type.is_active
+               AND exc_type.extra_type_id = (SELECT extra_type_id FROM bk_txn_extra_types WHERE attribute_type = 'EXCEPTION_TYPE')
+               AND exc_type.attribute_value = 'TRADE') AS open_exc_created
+    FROM brokerdb.trade_data td
+    INNER JOIN rulesenginedb.clients_v2 c
+        ON LOWER(c.id) = LOWER(td.pdl_client_code) AND c.stage = :stage
+       -- Skip clients with disabled trade processing
+       AND c.tasks_config -> 'tradeProcess' ->> 'enabled' = 'true'
+    WHERE td.processed != 'YES'
+),
+categorized AS (
+    SELECT client_code,
+           CASE
+               -- 1) Open exception: young → EXCEPTION, older than N days (EST) → STUCK_EXCEPTION
+               WHEN open_exc_created IS NOT NULL THEN
+                   CASE WHEN open_exc_created >= (CURRENT_TIMESTAMP AT TIME ZONE 'EST') - make_interval(days => :stuckExceptionDays)
+                        THEN 'EXCEPTION'
+                        ELSE 'STUCK_EXCEPTION'
+                   END
+               -- 2) Account problems, any age
+               WHEN status IN ('ACEX', 'INACTIVE_ACCOUNT') THEN status
+               -- 3) Anything else that is old
+               WHEN is_old THEN 'STUCK'
+               -- 4) Fresh trades
+               WHEN status = 'PENDING' THEN 'PENDING'
+               WHEN status = 'TRADE' OR status LIKE 'RNR%' THEN 'PREPROCESSED'
+               -- No ELSE: fresh trades with other statuses (DUP, INACTIVE_CLIENT, unrecognized, ...)
+               -- are not counted until they become STUCK by age.
+           END AS category
+    FROM trades
+)
+SELECT client_code,
+       COUNT(*) FILTER (WHERE category = 'PENDING') AS pending_count,
+       COUNT(*) FILTER (WHERE category = 'EXCEPTION') AS exception_count,
+       COUNT(*) FILTER (WHERE category = 'STUCK_EXCEPTION') AS stuck_exception_count,
+       COUNT(*) FILTER (WHERE category = 'ACEX') AS acex_count,
+       COUNT(*) FILTER (WHERE category = 'INACTIVE_ACCOUNT') AS inactive_account_count,
+       COUNT(*) FILTER (WHERE category = 'PREPROCESSED') AS preprocessed_count,
+       COUNT(*) FILTER (WHERE category = 'STUCK') AS stuck_count
+FROM categorized
+-- A client with no undelivered trades is missing from the table.
+GROUP BY client_code
+ORDER BY client_code;
 ```
 
-Plus one query for the header, across all clients (`unrecognizedStatusCountQuery`):
+Plus one query for the header (`unrecognizedStatusCountQuery`), for the same clients:
 
 ```sql
 -- Unprocessed trades with a status preprocess does not know.
 -- fn_process_trades sets this outcome when status is none of
 -- PENDING, DUP, ACEX, INACTIVE_ACCOUNT, TRADE, INACTIVE_CLIENT, 'RNR | …'
 SELECT COUNT(*) AS unrecognized_status_count
-FROM brokerdb.trade_data
-WHERE processed = 'NO'
-  AND process_outcome = 'FAIL: Unrecognized status';
+FROM brokerdb.trade_data td
+-- Same clients as pendingTradesQuery
+INNER JOIN rulesenginedb.clients_v2 c
+    ON LOWER(c.id) = LOWER(td.pdl_client_code) AND c.stage = :stage
+   AND c.tasks_config -> 'tradeProcess' ->> 'enabled' = 'true'
+WHERE td.processed = 'NO'
+  AND td.process_outcome = 'FAIL: Unrecognized status';
 ```
 
-| Slack column | Field | 🚨 when |
-|---|---|---|
-| Client | `client_code` | |
-| Staged | `trade_status_count` | |
-| Pending | `pending_status_count` | |
-| Stuck | `stuck_trade_count` | > 10 |
-| ACEX | `acex_count` | |
-| RNR | `rnr_count` | |
-| NullTxn | `null_txn_date_count` | > 0 |
-| NullCrt | `null_create_date_count` | > 0 |
+| Slack column | Field | Meaning | 🚨 when |
+|---|---|---|---|
+| Client | `client_code` | | |
+| Pend | `pending_count` | fresh, not matched to a security yet | |
+| Exc | `exception_count` | open trade exception, ≤ `STUCK_EXCEPTION_DAYS` old | |
+| StuckExc | `stuck_exception_count` | open trade exception, older | > 0 |
+| ACEX | `acex_count` | unknown account, any age | |
+| Inact | `inactive_account_count` | inactive account, any age | |
+| Prep | `preprocessed_count` | fresh, ready (`TRADE` / `RNR…`), waiting for trade process | |
+| Stuck | `stuck_count` | older than `STUCK_TRADE_DAYS`, no exception, not ACEX / inactive | > 10 |
 
-The header shows the sum of each column, plus `Unrecognized status`.
+The header shows the sum of each column, plus `Unrecognized status` (🚨 when > 0).
 
 ---
 
@@ -298,11 +330,7 @@ Today/Yest far below Avg Day means trades stopped reaching this client.
 
 ---
 
-## 5. Known gaps (COR-11552)
+## 5. Known gaps
 
-- Stuck counts only the "ready" status. Trades stuck as `PENDING`, ACEX, unrecognized status, etc. are not counted as stuck.
-- Pending mixes new trades with trades waiting on an exception.
-- ACEX / RNR count the last 24h; the other columns count current totals.
-- NullTxn / NullCrt include processed rows.
-- RNR trades (when `tradeStatus` is only `TRADE`) and trades before `transactionDate` are never processed, so they stay `processed = 'NO'` forever. See `trade-process.md`, section 7.
+- Fresh trades with a status outside the categories (DUP, INACTIVE_CLIENT, unrecognized, ...) are not shown until they become Stuck.
 - Message 2 always has a red bar, even when everything is fine.
