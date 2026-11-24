@@ -5,6 +5,15 @@ Paths are relative to `compliance-rules-engine/lambdas/rules-engine-3.0/src/`.
 
 Related docs: `README.md` (index), `trade-process.md`, `holdings-process.md`, `trade-alerts.md`, `central-db-schema.md`, `client-db-schema.md`, `client-config.md`, `runtime-overview.md`.
 
+**In short**
+
+- **Account load:** brokers send trades and holdings to the central DB, tagged only with an account id. Central needs to know which client owns each account and whether it is active, but employee accounts live in each client's own DB. The account load job copies them into one central table, `brokerdb.account_data`. Preprocess then uses this list to:
+  - set the right client on each trade and holding;
+  - mark unknown accounts `ACEX`, so their trades are not delivered;
+  - mark inactive accounts `INACTIVE_ACCOUNT`.
+- **Broker feedback:** ops/compliance learn from the broker what state an employee account is in, for example "account closed", "open but no activity", "name doesn't match" or "onboarding pending". Feedback is uploaded as an XLSX file, or entered in compliance-app, and stored in the central DB. Then it is written to the client DB as the account's feed status plus a support comment, so the client can see why the account has no broker feed. Feedback only informs: it does not deactivate accounts or change which trades are delivered.
+- **How they connect:** feedback changes the account in the client DB, and the next account load copies that change to central.
+
 ---
 
 ## 1. Overview

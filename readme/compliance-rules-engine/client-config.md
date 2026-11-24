@@ -35,7 +35,9 @@ rulesenginedb.clients_v2  (one row per client)
 
 ### 2.1 Columns
 
-| Column | DB type | Null | Meaning | Added by |
+`Migration` is the number of the migration in `migrations/` that added the column (section 8.1). Numbers in brackets in `Meaning` are migrations too.
+
+| Column | DB type | Null | Meaning | Migration |
 |---|---|---|---|---|
 | `id` | CITEXT PK | no | Client code, e.g. `sand`. Compared case-insensitively with `trade_data.pdl_client_code`. The `Client` model lowercases it (`models/client/Client.ts`), so rows written by the repository have lowercase ids | 00 |
 | `name` | VARCHAR | no | Display name. `fn_migrate_config_to_azure` appends ` \| sandbox` / ` \| prod` | 00 |
