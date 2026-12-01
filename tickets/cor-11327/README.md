@@ -7,7 +7,7 @@
 
 **Problem.** A client restricts ACME under CID `A1`. FactSet then merges `A1` into CID `B2`, so ACME's securities now have CID `B2`. Before the fix (COR-11307, Prod 2610, 2026-10-14) the engine searched restrictions only by the security's current CID `B2` and its security ID, missed the restriction on `A1` and gave the trade a wrong status. These scripts find such trades and correct their status.
 
-Status: draft, not run on production yet.
+**What this ticket changes.** Only the status of affected trades, in the client DB. `05` changes it the same way a user does in the app, so the old status stays as history. `06` undoes `05`. `00`–`04` only read data.
 
 ## Scripts
 
@@ -25,22 +25,66 @@ Run once per client, in order. Each script uses the files of the previous ones.
 
 `05` and `06` roll back unless you add `--commit`. `05 --commit` stops if `remediation.json` exists, because `06` needs that file to undo an earlier commit.
 
+## Clients
+
+| Region | Client id (`clients_v2.id`) | `--fix-date` (COR-11307 deploy date in the region) |
+|---|---|---|
+| TBD | TBD | TBD |
+
+## Before you start
+
+1. Install Node.js 20.12 or later. Make sure you can connect to the region's databases.
+2. Unzip the archive, then:
+   ```zsh
+   cd remediation/app && npm ci && cp .env.example .env
+   ```
+3. Fill in `.env`. The names are the same as in the services' settings:
+   - `RDS_*`: SMA DB of the region (`compliance-security-master` settings).
+   - `DB_*`: central DB `rulesenginedb` (`compliance-rules-engine` settings).
+   - `CLIENT_DB_*`: the client's DB (`compliance-rules-engine` settings). Change it for each client.
+4. The output files hold employee trade data. Run `umask 077` in the shell first. Do not attach the output files to this ticket.
+
 ## Run
 
-```zsh
-cd app && npm ci && cp .env.example .env   # fill in RDS_* (SMA), DB_* (central), CLIENT_DB_* (client)
-umask 077                                   # output holds employee trade data
+Run in `remediation/app`. Use a separate output folder for each client (`--dir`). Otherwise the next client's files replace this client's files.
 
-npm run 00
-npm run 01
-npm run 02
-npm run 03 -- --client ACME                 # client id (clients_v2.id), not the DB name
-npm run 04 -- --fix-date 2026-10-14         # fix deploy date in the region
-npm run 05 -- --commit                      # without --commit: dry run; commit under the CNG, then ask for the PERSONAL_TRADE cache refresh
-npm run 06 -- --commit                      # only to undo 05
+```zsh
+umask 077
+npm run 00                                                # once per region
+npm run 01 -- --dir ../out/ACME
+npm run 02 -- --dir ../out/ACME
+npm run 03 -- --dir ../out/ACME --client ACME             # client id (clients_v2.id), not the DB name
+npm run 04 -- --dir ../out/ACME --fix-date 2026-10-14     # see Clients
+npm run 05 -- --dir ../out/ACME                           # dry run: changes nothing
+npm run 05 -- --dir ../out/ACME --commit                  # under the CNG
 ```
 
-Output: JSON in `out/missed_restriction/`, CSV of every step in `out/steps/` (`--dir` changes `out`).
+Output: JSON in `<dir>/missed_restriction/`, CSV of every step in `<dir>/steps/`. The screen shows the first 20 rows.
+
+After each step, check the result:
+
+| Step | Continue if | Otherwise |
+|---|---|---|
+| `00` | `chained_changes` = 0 | Stop. Tell the ticket reporter. |
+| `01` | at least 1 row | 0 rows: the client has no restrictions. Nothing to do for this client. |
+| `02` | at least 1 row | 0 rows: no restriction is on a changed CID. Nothing to do for this client. |
+| `03` | `Saved … client_rules.json` | `returned no row`: wrong `--client`. Use `clients_v2.id`. |
+| `04` | at least 1 row | 0 rows: nothing to fix for this client. |
+| `05` dry run | `applied` = true on each row of `remediation.dry-run.json` | Tell the ticket reporter. |
+| `05 --commit` | the same rows as the dry run | Undo with `06` (below). Tell the ticket reporter. |
+
+After `04`: if some rows have `remediable` = false, give `candidates.json` to the ticket reporter for review (see Review) over a secure channel. Run `05` after the review. `05` changes only rows with `remediable` = true.
+
+After `05 --commit`:
+1. Keep `<dir>/missed_restriction/remediation.json` until the client confirms the result. `06` needs it to undo `05`.
+2. Ask for the PERSONAL_TRADE cache refresh for the client.
+
+**Undo** (only if needed):
+
+```zsh
+npm run 06 -- --dir ../out/ACME            # dry run: rolled_back = true on each row
+npm run 06 -- --dir ../out/ACME --commit   # under the CNG, then ask for the PERSONAL_TRADE cache refresh
+```
 
 ## How `04` decides
 
@@ -107,7 +151,7 @@ After `05`:
 
 Every trade with `remediable = false` has a `review_reason`. A person checks each reason of the trade and fixes the trade only if every reason says **Fix**.
 
-**To fix:** in `out/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if it changed), then run `05`. Don't rerun `04`: it overwrites the file.
+**To fix:** in `<dir>/missed_restriction/candidates.json` set `"remediable": true` (and `"proposed_status"` if it changed), then run `05`. Don't rerun `04`: it overwrites the file.
 
 **`attribute_filter`**: the rule uses the restriction only if a restriction field matches a value (`ATTRIBUTE_TYPE` in `client_rules.json`, e.g. the employee's department). `04` does not check this.
 - Why not `remediable`: the value can come from the employee's data at processing time (e.g. department), which the DB does not keep.
