@@ -18,7 +18,10 @@
 
 ### How Reporting Service (RS) uses Kafka today (checked on the dev1 pod)
 - RS (`reporting-management-service`) runs on `aks-dev1-alfa-eastus`. **The pod stays on alfa; only its Kafka connection moves.**
-- The Kafka settings do **not** come from our repos. They come from the platform ConfigMap `global-configs-dev`, mounted at `/app/config`. Spring Boot loads `./config/application-msg.properties` from it:
+- The Kafka settings do **not** come from our repos. They come from the ConfigMap `global-configs-dev`.
+  - **Mount:** our chart mounts it at `/app/config`, as a projected volume in [`charts/reporting-management-service/templates/deployment.yaml`](https://dev.azure.com/intappdevops/Reporting/_git/reporting-helm-charts?path=/charts/reporting-management-service/templates/deployment.yaml) (`global-configs-{{ .Values.environment }}`). `environment: dev` comes from [`appsets/dev1/reporting-apps/reporting-management-service-dev1.yaml`](https://dev.azure.com/intappdevops/Reporting/_git/reporting-argo-applications?path=/appsets/dev1/reporting-apps/reporting-management-service-dev1.yaml).
+  - **Owner:** unknown. The ConfigMap is not defined in our repos, and ADO code search finds nothing for `global-configs-dev`. It already exists in the `reporting` namespace.
+  - **Content:** we read it in the running pod with `kubectl exec ... grep /app/config`. Spring Boot loads `./config/application-msg.properties` from it:
   - `intapp.platform.messaging.kafkaHost=kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9093`: the in-cluster **unauthenticated** TLS port, which is going away
   - `spring.cloud.stream.kafka.binder.brokers=${intapp.platform.messaging.kafkaHost}`
   - `spring.kafka.properties.security.protocol=SSL`, `autoCreateTopics=false`
@@ -33,7 +36,16 @@
 | `k8s-dev-us-east-1-production-reporting-defaultserviceaccount-event` | read + write (retry) | `reporting-management-service` | TMS |
 | `k8s-dev-us-east-1-production-reporting-settings-event` | read + write (retry) | anonymous | TMS |
 
-Every topic already exists on the data cluster, so **we create no topics**.
+All 6 topics are already **declared** for the data cluster in the messaging repo (`master` @ `29ebe011`), so **we create no topics**. Sources:
+- [`kafka-topic/aks/dev1/aks-dev1-data-eastus/techfoundation-tms.yaml`](https://dev.azure.com/intappdevops/DevOps_SharedServices/_git/messaging?path=/kafka-topic/aks/dev1/aks-dev1-data-eastus/techfoundation-tms.yaml), added in PR 153842:
+  - line 31: `tms-tenant`
+  - line 59: `<scope>-<subscription>-settings-event`
+  - line 70: `<scope>-<subscription>-defaultserviceaccount-event`
+
+  `reporting` is in the `$subscriptions` list (line 13), and dev uses the scope `production` (line 7).
+- [`kafka-topic/aks/dev1/aks-dev1-data-eastus/techfoundation-cds.yaml`](https://dev.azure.com/intappdevops/DevOps_SharedServices/_git/messaging?path=/kafka-topic/aks/dev1/aks-dev1-data-eastus/techfoundation-cds.yaml): `production-user-event` (line 15), `production-role-event` (line 17) and `production-group-event` (line 21), for env `dev` (line 7).
+- Check: `helm template kafka-topic ./kafka-topic --set spec.destination.cluster=aks-dev1-data-eastus` renders all 6 KafkaTopics with the exact RS topic names.
+- **Not checked:** whether the topics exist on the cluster. The ArgoCD sync of `kafka-topics-aks-dev1-data-eastus` is manual, so a declared topic may not be created yet. This is now an item in next steps.
 
 ---
 
@@ -119,6 +131,11 @@ kafka:
 ## 4. Next steps
 
 ### 4.1 Before the PRs
+- [ ] Confirm that the 6 RS topics **exist on the data cluster**, not only in the repo. Use one of these:
+  - check the ArgoCD app `kafka-topics-aks-dev1-data-eastus` (synced, with these KafkaTopics present);
+  - ask DevOps.
+
+  PR 153842, which added the TMS topics, merged only recently.
 - [ ] Ask in #dev1-data-kafka-migration: **does the CDS mirror sync the offsets of group `reporting-management-service`?** If it doesn't, the group starts with no offsets and the binder default (`earliest`) makes RS replay all mirrored user, role and group history. In that case:
   - either ask DevOps to sync the offsets;
   - or accept the replay (the events are idempotent updates; check this);
